@@ -22,6 +22,7 @@ except ImportError:
 
 
 from apps.authentication.services import ensure_starter_balances
+from apps.authentication.authentication import decode_jwt_unverified
 
 
 class SyncUserView(APIView):
@@ -47,6 +48,13 @@ class SyncUserView(APIView):
                     display_name = decoded.get('name')
                 except Exception as e:
                     logger.warning(f"Firebase token verify failed or skipped: {e}")
+
+            if token and (not uid or not email):
+                unverified = decode_jwt_unverified(token)
+                if unverified:
+                    uid = uid or unverified.get('uid') or unverified.get('user_id') or unverified.get('sub')
+                    email = email or unverified.get('email')
+                    display_name = display_name or unverified.get('name')
 
         # Fallback to request body if token decode was skipped (e.g., local dev)
         if not uid:

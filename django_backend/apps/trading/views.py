@@ -537,12 +537,60 @@ class P2POrderView(APIView):
         )
         return Response({'message': 'P2P Order initiated', 'orderId': order.id, 'status': 'pending'}, status=status.HTTP_200_OK)
 
+    def patch(self, request):
+        order_id = request.data.get('order_id') or request.data.get('orderId')
+        action = request.data.get('action')  # 'mark_paid', 'release', 'dispute', 'cancel'
+        user_id = request.data.get('user_id') or request.data.get('userId') or request.data.get('firebaseUid')
+
+        account = resolve_goalign_account(user_id)
+        if not account:
+            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        order = P2POrder.objects.filter(id=order_id).first()
+        if not order:
+            return Response({'error': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        if action == 'mark_paid':
+            order.status = 'paid'
+            order.save()
+            return Response({'message': 'Order marked as paid. Awaiting seller confirmation.', 'status': 'paid'}, status=status.HTTP_200_OK)
+
+        elif action == 'release':
+            with transaction.atomic():
+                order.status = 'completed'
+                order.save()
+                # Credit buyer spot balance via Ledger
+                if order.buyer:
+                    post_ledger_transaction(
+                        reference_id=f"P2P_RELEASE_{order.id}",
+                        transaction_type='P2P_ESCROW_RELEASE',
+                        description=f'P2P Escrow release for Order #{order.id}',
+                        entries=[
+                            {'user': order.buyer, 'account_type': 'spot', 'asset': order.asset, 'direction': 'credit', 'amount': order.crypto_amount},
+                            {'user': None, 'account_type': 'system_escrow', 'asset': order.asset, 'direction': 'debit', 'amount': order.crypto_amount}
+                        ]
+                    )
+            return Response({'message': 'Crypto successfully released to buyer!', 'status': 'completed'}, status=status.HTTP_200_OK)
+
+        elif action == 'dispute':
+            reason = request.data.get('reason', 'Payment not verified')
+            order.status = 'disputed'
+            order.save()
+            return Response({'message': f'Dispute raised: {reason}. Queued for platform arbitration.', 'status': 'disputed'}, status=status.HTTP_200_OK)
+
+        elif action == 'cancel':
+            order.status = 'canceled'
+            order.save()
+            return Response({'message': 'Order canceled', 'status': 'canceled'}, status=status.HTTP_200_OK)
+
+        return Response({'error': 'Invalid action'}, status=status.HTTP_400_BAD_REQUEST)
+
     def get(self, request, firebase_uid):
         account = resolve_goalign_account(firebase_uid)
         if not account:
             return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        orders = P2POrder.objects.filter(buyer_id=account.id).order_by('-created_at') | P2POrder.objects.filter(seller_id=account.id).order_by('-created_at')
+        orders = (P2POrder.objects.filter(buyer_id=account.id) | P2POrder.objects.filter(seller_id=account.id)).select_related('buyer', 'seller', 'ad').order_by('-created_at')[:50]
         data = [
             {
                 'id': o.id,
@@ -553,9 +601,11 @@ class P2POrderView(APIView):
                 'price': str(o.price),
                 'status': o.status,
                 'payment_method': o.payment_method,
+                'role': 'buyer' if o.buyer_id == account.id else 'seller',
+                'counterparty': (o.seller.display_name if o.buyer_id == account.id else o.buyer.display_name) if (o.seller and o.buyer) else 'Counterparty Trader',
                 'created_at': o.created_at.isoformat() if o.created_at else None
             }
-            for o in orders[:50]
+            for o in orders
         ]
         return Response({'orders': data}, status=status.HTTP_200_OK)
 
@@ -1001,17 +1051,46 @@ class AdminUsersView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        accounts = GoalignAccount.objects.all().order_by('-created_at')[:100]
+        accounts = list(GoalignAccount.objects.all().order_by('-created_at')[:100])
+        account_ids = [a.id for a in accounts]
+        
+        # Prefetch balances
+        all_balances = Balance.objects.filter(user_id__in=account_ids)
+        balances_by_user = {}
+        for b in all_balances:
+            balances_by_user.setdefault(b.user_id, []).append({
+                'asset': b.asset,
+                'available': str(b.available),
+                'locked': str(b.locked)
+            })
+
+        # Prefetch KYC applications
+        all_kyc = KYCApplication.objects.filter(user_id__in=account_ids)
+        kyc_by_user = {}
+        for k in all_kyc:
+            kyc_by_user[k.user_id] = {
+                'id': k.id,
+                'full_name': k.full_name,
+                'date_of_birth': k.date_of_birth.isoformat() if hasattr(k.date_of_birth, 'isoformat') else str(k.date_of_birth),
+                'address': k.address,
+                'id_document_base64': k.id_document_base64,
+                'id_type': getattr(k, 'id_type', 'Passport/ID'),
+                'created_at': k.created_at.isoformat() if hasattr(k, 'created_at') and k.created_at else None
+            }
+
         data = [
             {
                 'id': a.id,
+                'firebase_uid': a.firebase_uid,
                 'email': a.email,
                 'display_name': a.display_name,
                 'vip_level': a.vip_level,
                 'is_admin': a.is_admin,
                 'kyc_status': a.kyc_status,
                 'web3_eth_address': a.web3_eth_address,
-                'created_at': a.created_at.isoformat() if a.created_at else None
+                'created_at': a.created_at.isoformat() if a.created_at else None,
+                'balances': balances_by_user.get(a.id, []),
+                'kyc_application': kyc_by_user.get(a.id, None)
             }
             for a in accounts
         ]
@@ -1022,11 +1101,16 @@ class AdminWithdrawalsView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        wds = WithdrawalRequest.objects.all().order_by('-created_at')[:100]
+        wds = list(WithdrawalRequest.objects.all().order_by('-created_at')[:100])
+        user_ids = [w.user_id for w in wds]
+        accounts = {a.id: a for a in GoalignAccount.objects.filter(id__in=user_ids)}
+
         data = [
             {
                 'withdrawal_uuid': str(w.withdrawal_uuid),
                 'user_id': w.user_id,
+                'email': accounts.get(w.user_id).email if accounts.get(w.user_id) else f"User #{w.user_id}",
+                'display_name': accounts.get(w.user_id).display_name if accounts.get(w.user_id) else "Trader",
                 'asset': w.asset,
                 'amount': str(w.amount),
                 'address': w.address,

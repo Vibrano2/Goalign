@@ -6,7 +6,14 @@ import { AVAILABLE_SYMBOLS } from '../utils/symbols';
 import { API_BASE_URL } from '../utils/api';
 const FUTURES_SYMBOLS = AVAILABLE_SYMBOLS.filter(sym => sym.endsWith('USDT') || sym.endsWith('PERP') || sym.endsWith('USD'));
 
-const INTERVAL = '1'; // Bybit uses '1' instead of '1m'
+const TIMEFRAMES = [
+  { label: '1m', value: '1' },
+  { label: '5m', value: '5' },
+  { label: '15m', value: '15' },
+  { label: '1H', value: '60' },
+  { label: '4H', value: '240' },
+  { label: '1D', value: 'D' }
+];
 
 function timeToTz(originalTime, timeZone) {
     const zonedDate = toZonedTime(new Date(originalTime * 1000), timeZone);
@@ -22,6 +29,7 @@ const Futures = () => {
   
   const [symbol, setSymbol] = useState(FUTURES_SYMBOLS.includes('BTCUSDT') ? 'BTCUSDT' : (FUTURES_SYMBOLS[0] || 'BTCUSDT'));
   const [showSymbolDropdown, setShowSymbolDropdown] = useState(false);
+  const [interval, setIntervalVal] = useState('1');
   
   const [side, setSide] = useState('Long');
   const [leverage, setLeverage] = useState(10);
@@ -193,7 +201,7 @@ const Futures = () => {
       });
 
       // Fetch historical data from Bybit via Vite proxy
-      fetch(`/bybit-api/v5/market/kline?category=linear&symbol=${symbol}&interval=${INTERVAL}&limit=200`)
+      fetch(`/bybit-api/v5/market/kline?category=linear&symbol=${symbol}&interval=${interval}&limit=200`)
         .then(res => res.json())
         .then(data => {
           if (data.retCode === 0 && data.result.list) {
@@ -225,7 +233,7 @@ const Futures = () => {
         ws.send(JSON.stringify({
           "op": "subscribe",
           "args": [
-            `kline.${INTERVAL}.${symbol}`,
+            `kline.${interval}.${symbol}`,
             `tickers.${symbol}`
           ]
         }));
@@ -234,7 +242,7 @@ const Futures = () => {
       ws.onmessage = (event) => {
         const payload = JSON.parse(event.data);
         
-        if (payload.topic === `kline.${INTERVAL}.${symbol}`) {
+        if (payload.topic === `kline.${interval}.${symbol}`) {
           const klines = payload.data;
           klines.forEach(k => {
             const rawTime = parseInt(k.start) / 1000;
@@ -271,7 +279,7 @@ const Futures = () => {
         seriesRef.current = null;
       };
     }
-  }, [symbol]); // Re-run effect when symbol changes
+  }, [symbol, interval]); // Re-run effect when symbol or interval changes
 
   // Sync positions to chart lines
   useEffect(() => {
@@ -354,6 +362,19 @@ const Futures = () => {
           <div className="text-gray-400 text-xs">24h Low</div>
           <div className="text-white font-mono">{ticker.l}</div>
         </div>
+
+        {/* Timeframe Selector */}
+        <div className="flex items-center space-x-1.5 bg-[#020344] p-1 rounded-lg border border-white/10 ml-auto">
+          {TIMEFRAMES.map((tf) => (
+            <button
+              key={tf.value}
+              onClick={() => setIntervalVal(tf.value)}
+              className={`px-2.5 py-1 text-xs font-bold rounded-md transition ${interval === tf.value ? 'bg-[#00B4D8] text-[#03045E] shadow-sm' : 'text-gray-400 hover:text-white hover:bg-white/5'}`}
+            >
+              {tf.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="flex-1 flex flex-col md:flex-row">
@@ -395,6 +416,18 @@ const Futures = () => {
               <div className="flex justify-between text-[10px] text-gray-500 mt-1">
                 <span>1x</span><span>25x</span><span>50x</span><span>75x</span><span>100x</span>
               </div>
+              <div className="grid grid-cols-6 gap-1 mt-2">
+                {[5, 10, 25, 50, 75, 100].map(lvl => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => setLeverage(lvl)}
+                    className={`py-1 text-[11px] font-bold rounded border transition ${leverage === lvl ? 'bg-[#00B4D8] text-[#03045E] border-[#00B4D8]' : 'bg-[#020344] border-white/10 text-gray-400 hover:text-white'}`}
+                  >
+                    {lvl}x
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Margin Input */}
@@ -413,20 +446,46 @@ const Futures = () => {
                 />
                 <span className="text-[#90E0EF] text-sm ml-2 font-bold">USDT</span>
               </div>
+              <div className="grid grid-cols-4 gap-1.5 mt-2">
+                {[25, 50, 75, 100].map(pct => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => {
+                      if (balances.USDT > 0) {
+                        setMargin(((balances.USDT * pct) / 100).toFixed(2));
+                      }
+                    }}
+                    className="py-1 text-[11px] font-bold rounded bg-[#020344] border border-white/10 text-gray-300 hover:border-[#00B4D8] hover:text-[#00B4D8] transition"
+                  >
+                    {pct}%
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Position Preview */}
-            <div className="bg-[#020344] rounded-md p-3 space-y-2 text-xs border border-white/5">
+            <div className="bg-[#020344] rounded-xl p-3.5 space-y-2 text-xs border border-white/5">
               <div className="flex justify-between text-gray-400">
                 <span>Position Size</span>
-                <span className="text-white font-mono">{(margin * leverage || 0).toFixed(2)} USDT</span>
+                <span className="text-white font-mono font-bold">{(margin * leverage || 0).toFixed(2)} USDT</span>
               </div>
               <div className="flex justify-between text-gray-400">
                 <span>Est. Liq Price</span>
-                <span className="text-orange-400 font-mono">
-                  {margin ? (side === 'Long' ? (parseFloat(ticker.p) * (1 - 1/leverage + 0.005)).toFixed(2) : (parseFloat(ticker.p) * (1 + 1/leverage - 0.005)).toFixed(2)) : '--'}
+                <span className="text-orange-400 font-mono font-bold">
+                  {margin && parseFloat(ticker.p) > 0 ? (side === 'Long' ? (parseFloat(ticker.p) * (1 - 1/leverage + 0.005)).toFixed(2) : (parseFloat(ticker.p) * (1 + 1/leverage - 0.005)).toFixed(2)) : '--'}
                 </span>
               </div>
+              {margin && parseFloat(ticker.p) > 0 && (
+                <div className="flex justify-between items-center text-[11px] pt-1 border-t border-white/5">
+                  <span className="text-gray-400">Safety Buffer</span>
+                  <span className={`font-mono font-bold ${
+                    (100 / leverage) >= 20 ? 'text-emerald-400' : (100 / leverage) >= 10 ? 'text-amber-400' : 'text-rose-400'
+                  }`}>
+                    {(100 / leverage).toFixed(1)}% buffer ({leverage >= 50 ? 'High Risk' : leverage >= 20 ? 'Moderate' : 'Conservative'})
+                  </span>
+                </div>
+              )}
             </div>
 
             {message && (
@@ -471,34 +530,55 @@ const Futures = () => {
                 const currentPrice = parseFloat(ticker.p);
                 const entry = parseFloat(p.entry_price);
                 const size = parseFloat(p.size);
+                const leverageVal = p.leverage || 1;
+                const marginUsed = size / leverageVal;
                 
                 let pnl = 0;
                 if (p.side === 'long') pnl = ((currentPrice - entry) / entry) * size;
                 if (p.side === 'short') pnl = ((entry - currentPrice) / entry) * size;
 
-                const pnlClass = pnl >= 0 ? 'text-green-400' : 'text-red-400';
+                const roe = marginUsed > 0 ? (pnl / marginUsed) * 100 : 0;
+                const liqPrice = parseFloat(p.liquidation_price);
+                const distancePct = (currentPrice > 0 && liqPrice > 0) 
+                  ? (Math.abs(currentPrice - liqPrice) / currentPrice * 100) 
+                  : 0;
+
+                const pnlClass = pnl >= 0 ? 'text-emerald-400' : 'text-rose-400';
 
                 return (
-                  <tr key={p.id} className="text-white hover:bg-white/5">
+                  <tr key={p.id} className="text-white hover:bg-white/5 transition">
                     <td className="py-3">
-                      <span className={`font-bold ${p.side === 'long' ? 'text-accent' : 'text-red-400'}`}>
-                        {p.symbol} {p.leverage}x
-                      </span>
+                      <div className="flex items-center space-x-2">
+                        <span className={`px-2 py-0.5 rounded text-xs font-black uppercase ${p.side === 'long' ? 'bg-[#00B4D8]/20 text-[#00B4D8] border border-[#00B4D8]/30' : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'}`}>
+                          {p.side}
+                        </span>
+                        <span className="font-bold font-mono">{p.symbol}</span>
+                        <span className="text-xs text-gray-400 font-mono">{leverageVal}x</span>
+                      </div>
                     </td>
-                    <td className="py-3 font-mono">{size.toFixed(2)}</td>
+                    <td className="py-3 font-mono">
+                      <div>{size.toFixed(2)} USDT</div>
+                      <div className="text-[10px] text-gray-400">Margin: {marginUsed.toFixed(2)}</div>
+                    </td>
                     <td className="py-3 font-mono">{entry.toFixed(2)}</td>
-                    <td className="py-3 font-mono text-accent">{currentPrice.toFixed(2)}</td>
-                    <td className="py-3 font-mono text-orange-400">{parseFloat(p.liquidation_price).toFixed(2)}</td>
-                    <td className="py-3 font-mono">{(100 / p.leverage).toFixed(2)}%</td>
+                    <td className="py-3 font-mono text-[#00B4D8]">{currentPrice.toFixed(2)}</td>
+                    <td className="py-3 font-mono">
+                      <div className="text-orange-400">{liqPrice.toFixed(2)}</div>
+                      <div className={`text-[10px] font-bold ${distancePct < 5 ? 'text-rose-400 animate-pulse' : distancePct < 15 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                        {distancePct.toFixed(1)}% buffer
+                      </div>
+                    </td>
+                    <td className="py-3 font-mono">{(100 / leverageVal).toFixed(2)}%</td>
                     <td className={`py-3 font-mono font-bold ${pnlClass}`}>
-                      {pnl > 0 ? '+' : ''}{pnl.toFixed(4)} USDT
+                      <div>{pnl > 0 ? '+' : ''}{pnl.toFixed(4)} USDT</div>
+                      <div className="text-[10px]">{roe > 0 ? '+' : ''}{roe.toFixed(2)}% ROE</div>
                     </td>
                     <td className="py-3 text-right">
                       <button 
                         onClick={() => handleClosePosition(p.id)}
-                        className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded text-xs transition"
+                        className="bg-white/10 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/40 border border-white/10 px-3 py-1 rounded-lg text-xs font-bold transition"
                       >
-                        Close
+                        Market Close
                       </button>
                     </td>
                   </tr>

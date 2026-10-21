@@ -6,7 +6,14 @@ import { AVAILABLE_SYMBOLS } from '../utils/symbols';
 import { API_BASE_URL } from '../utils/api';
 const SPOT_SYMBOLS = AVAILABLE_SYMBOLS.filter(sym => !sym.includes('-') && !sym.endsWith('PERP'));
 
-const INTERVAL = '1'; // Bybit uses '1' instead of '1m'
+const TIMEFRAMES = [
+  { label: '1m', value: '1' },
+  { label: '5m', value: '5' },
+  { label: '15m', value: '15' },
+  { label: '1H', value: '60' },
+  { label: '4H', value: '240' },
+  { label: '1D', value: 'D' }
+];
 
 function timeToTz(originalTime, timeZone) {
     const zonedDate = toZonedTime(new Date(originalTime * 1000), timeZone);
@@ -26,6 +33,7 @@ const Trade = () => {
 
   const [symbol, setSymbol] = useState(SPOT_SYMBOLS.includes('BTCUSDT') ? 'BTCUSDT' : (SPOT_SYMBOLS[0] || 'BTCUSDT'));
   const [showSymbolDropdown, setShowSymbolDropdown] = useState(false);
+  const [interval, setIntervalVal] = useState('1');
 
   const [chartType, setChartType] = useState('Candles'); // 'Candles', 'Area', 'Bars', 'Baseline', 'Histogram', 'Line'
   const [orderType, setOrderType] = useState('Limit');
@@ -320,7 +328,7 @@ const Trade = () => {
       seriesRef.current = series;
 
       // Fetch historical data from Bybit via Vite proxy
-      fetch(`/bybit-api/v5/market/kline?category=spot&symbol=${symbol}&interval=${INTERVAL}&limit=200`)
+      fetch(`/bybit-api/v5/market/kline?category=spot&symbol=${symbol}&interval=${interval}&limit=200`)
         .then(res => res.json())
         .then(resData => {
           const data = (resData.retCode === 0 && resData.result.list) ? [...resData.result.list].reverse() : [];
@@ -426,7 +434,7 @@ const Trade = () => {
         ws.send(JSON.stringify({
           "op": "subscribe",
           "args": [
-            `kline.${INTERVAL}.${symbol}`,
+            `kline.${interval}.${symbol}`,
             `tickers.${symbol}`,
             `orderbook.50.${symbol}`
           ]
@@ -437,7 +445,7 @@ const Trade = () => {
         const payload = JSON.parse(event.data);
         
         // Kline data
-        if (payload.topic === `kline.${INTERVAL}.${symbol}`) {
+        if (payload.topic === `kline.${interval}.${symbol}`) {
           const klines = payload.data;
           klines.forEach(k => {
             const rawTime = parseInt(k.start) / 1000;
@@ -520,7 +528,7 @@ const Trade = () => {
         }
       };
     }
-  }, [chartType, symbol]); // Re-run effect when symbol changes
+  }, [chartType, symbol, interval]); // Re-run effect when symbol or interval changes
 
   const total = (parseFloat(price) * parseFloat(amount || 0)).toFixed(2);
 
@@ -587,13 +595,16 @@ const Trade = () => {
           {/* Left: Chart */}
           <div className="flex-1 border-b xl:border-b-0 xl:border-r border-blue-50 flex flex-col min-h-[500px]">
             <div className="flex overflow-x-auto hide-scrollbar whitespace-nowrap items-center px-6 py-3 border-b border-blue-50 bg-white space-x-4">
-              <div className="flex items-center space-x-4 text-sm font-medium shrink-0">
-                <span className="text-accent font-semibold cursor-pointer border-b-2 border-accent pb-1">Time</span>
-                <span className="text-secondary hover:text-primary transition-colors cursor-pointer pb-1">1m</span>
-                <span className="text-secondary hover:text-primary transition-colors cursor-pointer pb-1">15m</span>
-                <span className="text-secondary hover:text-primary transition-colors cursor-pointer pb-1">1H</span>
-                <span className="text-secondary hover:text-primary transition-colors cursor-pointer pb-1">4H</span>
-                <span className="text-secondary hover:text-primary transition-colors cursor-pointer pb-1">1D</span>
+              <div className="flex items-center space-x-1.5 text-xs font-semibold shrink-0 bg-gray-50 p-1 rounded-lg border border-blue-50">
+                {TIMEFRAMES.map((tf) => (
+                  <button
+                    key={tf.value}
+                    onClick={() => setIntervalVal(tf.value)}
+                    className={`px-2.5 py-1 rounded-md transition ${interval === tf.value ? 'bg-[#00B4D8] text-white font-bold shadow-sm' : 'text-gray-500 hover:text-primary hover:bg-gray-100'}`}
+                  >
+                    {tf.label}
+                  </button>
+                ))}
               </div>
               <div className="flex space-x-2 bg-gray-50 rounded-lg p-1 border border-blue-50">
                 {['Candles', 'Area', 'Bars', 'Baseline', 'Histogram', 'Line'].map((type) => (
@@ -759,6 +770,18 @@ const Trade = () => {
                   <span>50%</span>
                   <span>75%</span>
                   <span>100%</span>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5 mt-2">
+                  {[25, 50, 75, 100].map(pct => (
+                    <button
+                      type="button"
+                      key={pct}
+                      onClick={() => handleSliderChange({ target: { value: pct } })}
+                      className={`py-1 text-[11px] font-bold rounded-md border transition ${sliderValue === pct ? 'bg-[#00B4D8] text-white border-[#00B4D8] shadow-sm' : 'bg-gray-50 border-blue-100/60 text-gray-600 hover:bg-blue-50'}`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
                 </div>
               </div>
 

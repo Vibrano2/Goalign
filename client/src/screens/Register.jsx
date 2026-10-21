@@ -31,7 +31,12 @@ const Register = () => {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
-        }
+        },
+        body: JSON.stringify({
+          firebase_uid: userCredential.user.uid,
+          email: userCredential.user.email,
+          display_name: userCredential.user.displayName || userCredential.user.email?.split('@')[0] || 'Trader'
+        })
       });
       
       navigate('/');

@@ -22,6 +22,7 @@ import CustomPlugin from './screens/CustomPlugin';
 import P2P from './screens/P2P';
 import CopyTrading from './screens/CopyTrading';
 import ProtectedRoute from './components/ProtectedRoute';
+import AdminRoute from './components/AdminRoute';
 import ComingSoon from './screens/ComingSoon';
 import About from './screens/About';
 import TermsOfService from './screens/TermsOfService';
@@ -48,7 +49,7 @@ function App() {
               <Route path="/wallet" element={<ProtectedRoute><Wallet /></ProtectedRoute>} />
               <Route path="/earn" element={<ProtectedRoute><Earn /></ProtectedRoute>} />
               <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
-              <Route path="/admin" element={<ProtectedRoute><Admin /></ProtectedRoute>} />
+              <Route path="/admin" element={<AdminRoute><Admin /></AdminRoute>} />
               <Route path="/kyc" element={<ProtectedRoute><KYC /></ProtectedRoute>} />
               <Route path="/yields" element={<ProtectedRoute><Yields /></ProtectedRoute>} />
               <Route path="/options" element={<ProtectedRoute><Options /></ProtectedRoute>} />
