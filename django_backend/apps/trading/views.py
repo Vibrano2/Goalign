@@ -1,4 +1,5 @@
 import uuid
+import math
 from decimal import Decimal
 import logging
 from datetime import timedelta
@@ -338,16 +339,31 @@ class OptionsChainView(APIView):
 
         strikes = [base_strike + (i * step) for i in range(-5, 6)]
 
+        def calc_greeks(strike, opt_type):
+            dist = strike - mark_price
+            z = -dist / (0.06 * mark_price if mark_price else 1000)
+            sigmoid = 1.0 / (1.0 + math.exp(-max(-8.0, min(8.0, z))))
+            delta = round(sigmoid, 3) if opt_type == 'call' else round(sigmoid - 1.0, 3)
+            gamma = round(math.exp(-0.5 * (z**2)) / (mark_price * 0.15 * math.sqrt(2 * math.pi)), 5)
+            theta = round(-mark_price * 0.0003, 2)
+            iv = round(52.5 + (abs(dist) / mark_price) * 18.0, 1)
+            return {'delta': delta, 'gamma': gamma, 'theta': theta, 'iv': f"{iv}%"}
+
         def calc_premium(strike, opt_type):
             dist = abs(strike - mark_price)
             itm = max(0, mark_price - strike) if opt_type == 'call' else max(0, strike - mark_price)
             time_val = max(10, (step * 2) - (dist * 0.5))
             prem = itm + time_val
             spread = prem * 0.02
+            greeks = calc_greeks(strike, opt_type)
             return {
                 'bid': max(0.1, round(prem - spread, 2)),
                 'ask': max(0.1, round(prem + spread, 2)),
-                'mark': max(0.1, round(prem, 2))
+                'mark': max(0.1, round(prem, 2)),
+                'delta': greeks['delta'],
+                'gamma': greeks['gamma'],
+                'theta': greeks['theta'],
+                'iv': greeks['iv'],
             }
 
         chain = [
@@ -401,7 +417,12 @@ class OptionsTradeView(APIView):
                     status='open'
                 )
 
-            return Response({'message': 'Option purchased successfully', 'positionId': pos.id}, status=status.HTTP_200_OK)
+            return Response({
+                'message': 'Option purchased successfully',
+                'positionId': pos.id,
+                'totalCost': float(premium),
+                'premium': float(premium)
+            }, status=status.HTTP_200_OK)
         except InsufficientFunds:
             return Response({'error': 'Insufficient USDT balance for option premium'}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
@@ -431,6 +452,49 @@ class OptionsPositionsView(APIView):
             for p in positions
         ]
         return Response({'positions': data}, status=status.HTTP_200_OK)
+
+    def delete(self, request, firebase_uid):
+        account = resolve_goalign_account(firebase_uid)
+        if not account:
+            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        position_id = request.data.get('position_id') or request.query_params.get('position_id')
+        try:
+            with transaction.atomic():
+                pos = OptionPosition.objects.select_for_update().get(id=position_id, user_id=account.id, status='open')
+                mark_price = Decimal(str(get_live_price(pos.symbol)))
+                strike = pos.strike_price
+                size = pos.size
+
+                # Settle intrinsic payoff
+                if pos.type == 'call':
+                    payoff = max(Decimal('0'), mark_price - strike) * size
+                else:
+                    payoff = max(Decimal('0'), strike - mark_price) * size
+
+                if payoff > Decimal('0'):
+                    post_ledger_transaction(
+                        reference_id=f"OPT_CLOSE_{pos.id}_{uuid.uuid4().hex[:6]}",
+                        transaction_type='OPTION_SETTLE_PAYOUT',
+                        description=f'Closed {pos.type.upper()} on {pos.symbol} @ {mark_price}',
+                        entries=[
+                            {'user': account, 'account_type': 'spot', 'asset': 'USDT', 'direction': 'credit', 'amount': payoff},
+                            {'user': None, 'account_type': 'system_fees', 'asset': 'USDT', 'direction': 'debit', 'amount': payoff}
+                        ]
+                    )
+
+                pos.status = 'closed'
+                pos.save()
+
+            return Response({
+                'message': f'Option position #{pos.id} closed successfully',
+                'payoff': str(payoff),
+                'status': 'closed'
+            }, status=status.HTTP_200_OK)
+        except OptionPosition.DoesNotExist:
+            return Response({'error': 'Position not found or already closed'}, status=status.HTTP_404_NOT_FOUND)
+        except Exception as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 # ==============================================================================
