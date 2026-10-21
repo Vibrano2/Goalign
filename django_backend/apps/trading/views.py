@@ -1089,15 +1089,26 @@ class VIPStatusView(APIView):
         account = resolve_goalign_account(firebase_uid)
         vip_level = account.vip_level if account else 0
         fee_rate = str(VIP_TAKER_FEES[min(vip_level, 5)])
-        return Response({'vip_level': vip_level, 'taker_fee_rate': fee_rate}, status=status.HTTP_200_OK)
+        daily_limit = (vip_level + 1) * 50000
+        monthly_limit = (vip_level + 1) * 500000
+        return Response({
+            'vip_level': vip_level,
+            'vipLevel': vip_level,
+            'taker_fee_rate': fee_rate,
+            'takerFeeRate': fee_rate,
+            'limits': {
+                'daily': f"${daily_limit:,.0f}",
+                'monthly': f"${monthly_limit:,.0f}"
+            }
+        }, status=status.HTTP_200_OK)
 
 
 class VIPUpgradeView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
-        user_id = request.data.get('user_id') or request.data.get('userId')
-        target_level = int(request.data.get('target_level', 1))
+        user_id = request.data.get('user_id') or request.data.get('userId') or request.data.get('firebaseUid')
+        target_level = int(request.data.get('target_level') or request.data.get('targetLevel') or 1)
 
         account = resolve_goalign_account(user_id)
         if not account:
@@ -1105,7 +1116,11 @@ class VIPUpgradeView(APIView):
 
         account.vip_level = min(target_level, 5)
         account.save()
-        return Response({'message': f'Upgraded to VIP Level {account.vip_level}', 'vip_level': account.vip_level}, status=status.HTTP_200_OK)
+        return Response({
+            'message': f'Upgraded to VIP Level {account.vip_level}',
+            'vip_level': account.vip_level,
+            'vipLevel': account.vip_level
+        }, status=status.HTTP_200_OK)
 
 
 # ==============================================================================
