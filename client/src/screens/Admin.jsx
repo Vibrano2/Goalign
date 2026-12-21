@@ -2,6 +2,27 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_BASE_URL } from '../utils/api';
 
 const FUND_ASSETS = ['USDT', 'BTC', 'ETH', 'SOL'];
+const AUDIT_ACTIONS = [
+  'ADMIN_FUND_USER', 'ADMIN_VIP_CHANGE', 'KYC_APPROVED', 'KYC_REJECTED',
+  'KYC_STATUS_CHANGED', 'KYC_APPLICATION_VIEWED', 'WITHDRAWAL_APPROVED', 'WITHDRAWAL_IVORYPAY_PAYOUT_INITIATED',
+  'WITHDRAWAL_REJECTED', 'WITHDRAWAL_STATUS_CHANGED', 'USER_SUSPENDED',
+  'USER_ACTIVATED', 'ADMIN_GRANTED', 'ADMIN_REVOKED',
+];
+
+const formatAuditDetails = (metadata) => {
+  if (!metadata) return '—';
+  const skip = new Set(['actor_username', 'actor_email', 'actor_account_email', 'target_email']);
+  const parts = Object.entries(metadata)
+    .filter(([key]) => !skip.has(key))
+    .map(([key, value]) => {
+      const text = value && typeof value === 'object'
+        ? Object.entries(value).map(([k, v]) => `${k}=${v}`).join(', ')
+        : String(value);
+      return text ? `${key}: ${text}` : null;
+    })
+    .filter(Boolean);
+  return parts.length ? parts.join(' · ') : '—';
+};
 const PAGE_SIZE = 25;
 
 async function adminFetch(path, options = {}) {
@@ -88,6 +109,14 @@ const Admin = () => {
   const [wdStatus, setWdStatus] = useState('pending');
   const [wdPage, setWdPage] = useState(1);
   const [actingUuid, setActingUuid] = useState(null);
+
+  // Audit log tab
+  const [auditEntries, setAuditEntries] = useState([]);
+  const [auditMeta, setAuditMeta] = useState({ count: 0, page: 1, pages: 1 });
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditAction, setAuditAction] = useState('');
+  const [auditTarget, setAuditTarget] = useState('');
+  const [auditPage, setAuditPage] = useState(1);
   const [confirm, setConfirm] = useState(null); // {withdrawal, action, input}
 
   // Modals
@@ -141,14 +170,36 @@ const Admin = () => {
     }
   }, [wdPage, wdStatus]);
 
+  const fetchAuditLog = useCallback(async () => {
+    setAuditLoading(true);
+    try {
+      const params = new URLSearchParams({ page: auditPage, page_size: PAGE_SIZE });
+      if (auditAction) params.set('action', auditAction);
+      if (auditTarget.trim()) params.set('target_user', auditTarget.trim());
+      const data = await adminFetch(`/api/admin/audit-log?${params}`);
+      setAuditEntries(data.entries || []);
+      setAuditMeta({ count: data.count ?? 0, page: data.page ?? 1, pages: data.pages ?? 1 });
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAuditLoading(false);
+    }
+  }, [auditPage, auditAction, auditTarget]);
+
   useEffect(() => { fetchStats(); }, [fetchStats]);
+  useEffect(() => {
+    if (adminTab !== 'audit') return undefined;
+    const t = setTimeout(fetchAuditLog, auditTarget ? 350 : 0);
+    return () => clearTimeout(t);
+  }, [adminTab, fetchAuditLog, auditTarget]);
   useEffect(() => {
     const t = setTimeout(fetchUsers, search ? 350 : 0);
     return () => clearTimeout(t);
   }, [fetchUsers, search]);
   useEffect(() => { fetchWithdrawals(); }, [fetchWithdrawals]);
 
-  const refreshAll = () => { fetchStats(); fetchUsers(); fetchWithdrawals(); };
+  const refreshAll = () => { fetchStats(); fetchUsers(); fetchWithdrawals(); if (adminTab === 'audit') fetchAuditLog(); };
 
   const handleUpdateVip = async (internalId, newLevel) => {
     setUpdatingVipId(internalId);
@@ -232,13 +283,16 @@ const Admin = () => {
     try {
       const body = action === 'approve'
         ? { provider_txid: input.trim() }
-        : { reason: input.trim() };
+        : action === 'reject' ? { reason: input.trim() } : {};
+      const url = action === 'pay-ivorypay'
+        ? `/api/admin/withdrawals/${withdrawal.withdrawal_uuid}/pay-ivorypay`
+        : `/api/admin/withdrawals/${withdrawal.withdrawal_uuid}/${action}`;
       const data = await adminFetch(
-        `/api/admin/withdrawals/${withdrawal.withdrawal_uuid}/${action}`,
+        url,
         { method: 'POST', body: JSON.stringify(body) },
       );
       setConfirm(null);
-      showToast(data.message || `Withdrawal ${action}d.`);
+      showToast(data.message || (action === 'pay-ivorypay' ? 'Ivorypay payout initiated.' : `Withdrawal ${action}d.`));
       fetchWithdrawals();
       fetchStats();
     } catch (err) {
@@ -308,6 +362,14 @@ const Admin = () => {
               )}
             </button>
             <button
+              onClick={() => setAdminTab('audit')}
+              className={`px-5 py-2.5 rounded-lg font-bold text-sm transition ${
+                adminTab === 'audit' ? 'bg-white text-primary shadow' : 'bg-blue-800/60 text-blue-100 hover:bg-blue-800'
+              }`}
+            >
+              Audit Log
+            </button>
+            <button
               onClick={refreshAll}
               className="px-5 py-2.5 rounded-lg font-bold text-sm bg-blue-800/60 text-blue-100 hover:bg-blue-800 transition"
             >
@@ -335,7 +397,99 @@ const Admin = () => {
           </div>
         )}
 
-        {adminTab === 'users' ? (
+        {adminTab === 'audit' ? (
+          <div className="bg-white rounded-xl shadow-sm border border-blue-100 overflow-hidden">
+            <div className="p-4 border-b border-blue-50 bg-blue-50/30 flex flex-wrap gap-3 items-center">
+              <h2 className="font-bold text-lg mr-auto">Admin Audit Log ({auditMeta.count})</h2>
+              <input
+                type="search"
+                value={auditTarget}
+                onChange={(e) => { setAuditTarget(e.target.value); setAuditPage(1); }}
+                placeholder="Target user ID or email…"
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-56 focus:ring-accent focus:border-accent"
+              />
+              <select
+                value={auditAction}
+                onChange={(e) => { setAuditAction(e.target.value); setAuditPage(1); }}
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
+                aria-label="Filter by action"
+              >
+                <option value="">All actions</option>
+                {AUDIT_ACTIONS.map((action) => (
+                  <option key={action} value={action}>{action}</option>
+                ))}
+              </select>
+              <button
+                onClick={fetchAuditLog}
+                className="px-4 py-2 bg-blue-50 text-accent hover:bg-blue-100 font-bold rounded-lg text-sm transition"
+              >
+                Refresh
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="text-gray-500 text-xs uppercase tracking-wider bg-gray-50/50">
+                    <th className="px-4 py-3">Time</th>
+                    <th className="px-4 py-3">Admin</th>
+                    <th className="px-4 py-3">Action</th>
+                    <th className="px-4 py-3">Target</th>
+                    <th className="px-4 py-3">Details</th>
+                    <th className="px-4 py-3">IP</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-blue-50 text-sm">
+                  {auditLoading ? (
+                    <SkeletonRows cols={6} />
+                  ) : auditEntries.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-12 text-center text-secondary">
+                        No audit entries match this filter.
+                      </td>
+                    </tr>
+                  ) : auditEntries.map((entry) => (
+                    <tr key={entry.id} className="hover:bg-blue-50/30">
+                      <td className="px-4 py-3 text-xs text-secondary whitespace-nowrap">
+                        {entry.timestamp ? new Date(entry.timestamp).toLocaleString() : '—'}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-bold text-primary">
+                          {entry.actor?.email || entry.actor?.username || 'System'}
+                        </div>
+                        {entry.actor?.account_id && (
+                          <div className="text-xs text-gray-400 font-mono">#{entry.actor.account_id}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="px-2 py-1 rounded bg-blue-50 text-accent text-xs font-bold whitespace-nowrap">
+                          {entry.action}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-sm font-medium">
+                          {entry.metadata?.target_email || entry.target_type}
+                        </div>
+                        <div className="text-xs text-gray-400 font-mono break-all">
+                          {entry.target_account_id ? `#${entry.target_account_id} · ` : ''}{entry.target_identifier}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-gray-600 max-w-[320px] break-words">
+                        {formatAuditDetails(entry.metadata)}
+                      </td>
+                      <td className="px-4 py-3 text-xs font-mono text-secondary whitespace-nowrap">
+                        {entry.ip_address || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pager
+              page={auditMeta.page} pages={auditMeta.pages} count={auditMeta.count}
+              onPage={(p) => setAuditPage(Math.min(Math.max(1, p), auditMeta.pages))}
+            />
+          </div>
+        ) : adminTab === 'users' ? (
           <div className="bg-white rounded-xl shadow-sm border border-blue-100 overflow-hidden">
             <div className="p-4 border-b border-blue-50 bg-blue-50/30 flex flex-wrap gap-3 items-center">
               <h2 className="font-bold text-lg mr-auto">
@@ -476,7 +630,7 @@ const Admin = () => {
             <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 bg-white p-5 rounded-xl shadow-sm border border-blue-100">
               <div>
                 <h2 className="font-bold text-lg text-primary">Withdrawal Requests & Settlements</h2>
-                <p className="text-xs text-secondary">Review pending withdrawals, approve with the provider transaction ID, or reject and refund.</p>
+                <p className="text-xs text-secondary">Pay pending withdrawals via Ivorypay, approve manually with a provider transaction ID, or reject and refund.</p>
               </div>
               <div className="flex space-x-3">
                 <select
@@ -486,7 +640,9 @@ const Admin = () => {
                   aria-label="Filter withdrawals by status"
                 >
                   <option value="pending">Pending</option>
+                  <option value="processing">Processing</option>
                   <option value="completed">Completed</option>
+                  <option value="failed">Failed</option>
                   <option value="rejected">Rejected</option>
                   <option value="all">All</option>
                 </select>
@@ -535,14 +691,15 @@ const Admin = () => {
                         <td className="px-4 py-3 font-mono font-bold text-primary whitespace-nowrap">
                           {parseFloat(w.amount).toFixed(4)} {w.asset}
                         </td>
-                        <td className="px-4 py-3 text-xs">{w.network}</td>
-                        <td className="px-4 py-3 font-mono text-xs max-w-[140px] truncate" title={w.address}>
-                          {w.address}
+                        <td className="px-4 py-3 text-xs">{w.network || w.payout_method || 'crypto'}</td>
+                        <td className="px-4 py-3 font-mono text-xs max-w-[140px] truncate" title={w.address || w.account_number || ''}>
+                          {w.address || w.account_number || '—'}
+                          {w.fiat_currency ? <span className="block text-secondary">{w.fiat_currency}{w.bank_code ? ` · ${w.bank_code}` : ''}</span> : null}
                         </td>
                         <td className="px-4 py-3 text-center">
                           <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
                             w.status === 'completed' ? 'bg-green-100 text-green-700' :
-                            w.status === 'rejected' ? 'bg-red-100 text-red-700' :
+                            ['rejected', 'failed'].includes(w.status) ? 'bg-red-100 text-red-700' :
                             'bg-amber-100 text-amber-800 animate-pulse'
                           }`}>
                             {w.status.toUpperCase()}
@@ -554,6 +711,13 @@ const Admin = () => {
                         <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                           {w.status === 'pending' ? (
                             <>
+                              <button
+                                onClick={() => setConfirm({ withdrawal: w, action: 'pay-ivorypay', input: '' })}
+                                disabled={actingUuid === w.withdrawal_uuid}
+                                className="px-3 py-1 bg-primary hover:bg-opacity-90 text-white rounded text-xs font-bold transition shadow-sm disabled:opacity-50"
+                              >
+                                Pay via Ivorypay
+                              </button>
                               <button
                                 onClick={() => setConfirm({ withdrawal: w, action: 'approve', input: '' })}
                                 disabled={actingUuid === w.withdrawal_uuid}
@@ -569,6 +733,8 @@ const Admin = () => {
                                 Reject & Refund
                               </button>
                             </>
+                          ) : w.status === 'processing' ? (
+                            <span className="text-xs text-amber-700 italic">Awaiting Ivorypay confirmation</span>
                           ) : (
                             <span className="text-xs text-gray-400 italic">Settled</span>
                           )}
@@ -592,16 +758,19 @@ const Admin = () => {
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl shadow-xl p-6 w-full max-w-md">
             <h3 className="text-xl font-bold mb-2">
-              {confirm.action === 'approve' ? 'Approve withdrawal?' : 'Reject & refund withdrawal?'}
+              {confirm.action === 'approve' ? 'Approve withdrawal?' : confirm.action === 'pay-ivorypay' ? 'Pay via Ivorypay?' : 'Reject & refund withdrawal?'}
             </h3>
             <p className="text-sm text-secondary mb-4">
               {parseFloat(confirm.withdrawal.amount).toFixed(4)} {confirm.withdrawal.asset} to{' '}
-              <span className="font-mono break-all">{confirm.withdrawal.address}</span>
+              <span className="font-mono break-all">{confirm.withdrawal.address || confirm.withdrawal.account_number}</span>
               {confirm.withdrawal.email ? ` (${confirm.withdrawal.email})` : ''}.{' '}
               {confirm.action === 'reject'
                 ? 'Funds will be refunded to the user spot balance. This cannot be undone.'
-                : 'This marks the withdrawal completed. This cannot be undone.'}
+                : confirm.action === 'pay-ivorypay'
+                  ? 'Balance and fees are checked first, then the payout is sent from the Ivorypay business balance. Completion arrives by webhook.'
+                  : 'This marks the withdrawal completed. This cannot be undone.'}
             </p>
+            {confirm.action !== 'pay-ivorypay' && (<>
             <label className="block text-sm font-medium text-gray-700 mb-1">
               {confirm.action === 'approve' ? 'Provider transaction ID (required)' : 'Rejection reason (optional)'}
             </label>
@@ -613,6 +782,7 @@ const Admin = () => {
               onChange={(e) => setConfirm({ ...confirm, input: e.target.value })}
               autoFocus
             />
+            </>)}
             <div className="flex space-x-3 mt-6">
               <button
                 onClick={() => setConfirm(null)}
@@ -625,12 +795,12 @@ const Admin = () => {
                 onClick={handleWithdrawalAction}
                 disabled={actingUuid !== null || (confirm.action === 'approve' && !confirm.input.trim())}
                 className={`flex-1 px-4 py-2 text-white rounded-md font-bold shadow-lg disabled:opacity-50 ${
-                  confirm.action === 'approve' ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700'
+                  confirm.action === 'reject' ? 'bg-red-600 hover:bg-red-700' : 'bg-green-600 hover:bg-green-700'
                 }`}
               >
                 {actingUuid !== null
                   ? 'Working…'
-                  : confirm.action === 'approve' ? 'Approve' : 'Reject & Refund'}
+                  : confirm.action === 'approve' ? 'Approve' : confirm.action === 'pay-ivorypay' ? 'Pay via Ivorypay' : 'Reject & Refund'}
               </button>
             </div>
           </div>

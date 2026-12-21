@@ -2,7 +2,10 @@ from django.contrib import admin
 from django.utils.html import format_html
 from django.urls import reverse
 from .models import Balance, WithdrawalRequest
+from django.db import transaction
 from apps.audit.export import export_as_csv_action
+from apps.audit.services import record_admin_action, withdrawal_action_name
+from apps.authentication.models import GoalignAccount
 
 @admin.register(Balance)
 class BalanceAdmin(admin.ModelAdmin):
@@ -99,3 +102,26 @@ class WithdrawalRequestAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+    def save_model(self, request, obj, form, change):
+        old = None
+        if change:
+            old = WithdrawalRequest.objects.filter(id=obj.id).first()
+        with transaction.atomic():
+            super().save_model(request, obj, form, change)
+            if old is not None and old.status != obj.status:
+                owner = GoalignAccount.objects.filter(id=obj.user_id).first()
+                record_admin_action(
+                    request, withdrawal_action_name(obj.status),
+                    'WithdrawalRequest', str(obj.withdrawal_uuid),
+                    target_account=owner or obj.user_id,
+                    metadata={
+                        'source': 'django_admin_change_form',
+                        'before': {'status': old.status},
+                        'after': {'status': obj.status},
+                        'amount': str(obj.amount),
+                        'asset': obj.asset,
+                        'network': obj.network,
+                        'provider_txid': obj.provider_txid or '',
+                    },
+                )

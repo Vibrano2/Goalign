@@ -19,6 +19,12 @@ from apps.authentication.models import GoalignAccount
 from apps.wallets.models import Balance, WithdrawalRequest
 from apps.wallets.views import resolve_goalign_account
 from apps.ledger.services import post_ledger_transaction, lock_funds, consume_locked_funds, unlock_funds, InsufficientFunds
+from apps.audit.models import AuditLog
+from apps.audit.services import (
+    ADMIN_FUND_USER, ADMIN_VIP_CHANGE, KYC_APPLICATION_VIEWED,
+    kyc_action_name, record_admin_action, sanitize_metadata,
+    withdrawal_action_name,
+)
 from .models import (
     Order, Trade, Position, OptionPosition,
     P2PAd, P2POrder, CopyAllocation, Stake, KYCApplication
@@ -1129,6 +1135,18 @@ class AdminKycApplicationView(APIView):
         application = KYCApplication.objects.filter(user_id=account.id).first()
         if not application:
             return Response({'kyc_application': None}, status=status.HTTP_200_OK)
+        # Log the view (never the document contents) before disclosing
+        # the application; if the write fails the document is not sent.
+        record_admin_action(
+            request, KYC_APPLICATION_VIEWED, 'KYCApplication',
+            str(application.id), target_account=account,
+            metadata={
+                'source': 'react_admin_api',
+                'application_id': application.id,
+                'id_type': application.id_type,
+                'kyc_status': account.kyc_status,
+            },
+        )
         return Response({'kyc_application': {
             'full_name': application.full_name,
             'date_of_birth': application.date_of_birth.isoformat() if application.date_of_birth else None,
@@ -1151,7 +1169,7 @@ class AdminWithdrawalsView(APIView):
         wds = WithdrawalRequest.objects.all().order_by('-created_at', '-id')
         status_filter = (request.query_params.get('status') or '').strip()
         if status_filter and status_filter != 'all':
-            if status_filter not in ('pending', 'completed', 'rejected'):
+            if status_filter not in ('pending', 'processing', 'completed', 'rejected', 'failed'):
                 return Response({'error': 'Invalid status'}, status=status.HTTP_400_BAD_REQUEST)
             wds = wds.filter(status=status_filter)
 
@@ -1172,6 +1190,11 @@ class AdminWithdrawalsView(APIView):
                 'amount': str(w.amount),
                 'address': w.address,
                 'network': w.network,
+                'payout_method': getattr(w, 'payout_method', 'crypto'),
+                'fiat_currency': getattr(w, 'fiat_currency', None),
+                'account_number': getattr(w, 'account_number', None),
+                'bank_code': getattr(w, 'bank_code', None),
+                'account_name': getattr(w, 'account_name', None),
                 'status': w.status,
                 'provider_txid': w.provider_txid,
                 'created_at': w.created_at.isoformat() if w.created_at else None
@@ -1216,15 +1239,31 @@ class AdminWithdrawalActionView(APIView):
                         {'error': 'Provider transaction ID is required to approve a withdrawal.'},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
+                previous_status = wd.status
                 wd.status = 'completed'
                 wd.provider_txid = provider_txid
                 wd.save(update_fields=['status', 'provider_txid', 'updated_at'])
+                record_admin_action(
+                    request, withdrawal_action_name('completed'),
+                    'WithdrawalRequest', str(wd.withdrawal_uuid),
+                    target_account=GoalignAccount.objects.filter(id=wd.user_id).first() or wd.user_id,
+                    metadata={
+                        'source': 'react_admin_api',
+                        'before': {'status': previous_status},
+                        'after': {'status': 'completed'},
+                        'amount': str(wd.amount),
+                        'asset': wd.asset,
+                        'network': wd.network,
+                        'provider_txid': provider_txid,
+                    },
+                )
                 return Response({'message': 'Withdrawal approved', 'status': 'completed'}, status=status.HTTP_200_OK)
 
             # reject: refund exactly once, to the owning account.
             account = GoalignAccount.objects.filter(id=wd.user_id).first()
             if not account:
                 return Response({'error': 'Withdrawal owner not found'}, status=status.HTTP_404_NOT_FOUND)
+            previous_status = wd.status
             wd.status = 'rejected'
             wd.save(update_fields=['status', 'updated_at'])
             post_ledger_transaction(
@@ -1235,6 +1274,20 @@ class AdminWithdrawalActionView(APIView):
                     {'user': account, 'account_type': 'spot', 'asset': wd.asset, 'direction': 'credit', 'amount': wd.amount},
                     {'user': None, 'account_type': 'system_withdrawals', 'asset': wd.asset, 'direction': 'debit', 'amount': wd.amount}
                 ]
+            )
+            record_admin_action(
+                request, withdrawal_action_name('rejected'),
+                'WithdrawalRequest', str(wd.withdrawal_uuid),
+                target_account=account,
+                metadata={
+                    'source': 'react_admin_api',
+                    'before': {'status': previous_status},
+                    'after': {'status': 'rejected'},
+                    'amount': str(wd.amount),
+                    'asset': wd.asset,
+                    'network': wd.network,
+                    'reason': str(request.data.get('reason') or ''),
+                },
             )
             return Response({'message': 'Withdrawal rejected and funds refunded to user spot wallet', 'status': 'rejected'}, status=status.HTTP_200_OK)
 
@@ -1264,15 +1317,28 @@ class AdminFundUserView(APIView):
         except Exception:
             return Response({'error': 'Amount must be a positive number'}, status=status.HTTP_400_BAD_REQUEST)
 
-        post_ledger_transaction(
-            reference_id=f"ADMIN_FUND_{uuid.uuid4().hex[:12]}",
-            transaction_type='ADMIN_MANUAL_CREDIT',
-            description=f'Admin manual funding for {account.email}',
-            entries=[
-                {'user': account, 'account_type': 'spot', 'asset': asset, 'direction': 'credit', 'amount': amount},
-                {'user': None, 'account_type': 'system_deposits', 'asset': asset, 'direction': 'debit', 'amount': amount}
-            ]
-        )
+        reference_id = f"ADMIN_FUND_{uuid.uuid4().hex[:12]}"
+        with transaction.atomic():
+            post_ledger_transaction(
+                reference_id=reference_id,
+                transaction_type='ADMIN_MANUAL_CREDIT',
+                description=f'Admin manual funding for {account.email}',
+                entries=[
+                    {'user': account, 'account_type': 'spot', 'asset': asset, 'direction': 'credit', 'amount': amount},
+                    {'user': None, 'account_type': 'system_deposits', 'asset': asset, 'direction': 'debit', 'amount': amount}
+                ]
+            )
+            record_admin_action(
+                request, ADMIN_FUND_USER, 'GoalignAccount', str(account.id),
+                target_account=account,
+                metadata={
+                    'source': 'react_admin_api',
+                    'amount': str(amount),
+                    'asset': asset,
+                    'account_type': 'spot',
+                    'reference_id': reference_id,
+                },
+            )
         return Response({'message': f'Successfully credited {amount} {asset} to user'}, status=status.HTTP_200_OK)
 
 
@@ -1293,8 +1359,19 @@ class AdminUserUpdateView(APIView):
                 return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
             if not 0 <= vip_level <= 5:
                 return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
-            account.vip_level = vip_level
-            account.save(update_fields=['vip_level', 'updated_at'])
+            previous_level = account.vip_level
+            with transaction.atomic():
+                account.vip_level = vip_level
+                account.save(update_fields=['vip_level', 'updated_at'])
+                record_admin_action(
+                    request, ADMIN_VIP_CHANGE, 'GoalignAccount',
+                    str(account.id), target_account=account,
+                    metadata={
+                        'source': 'react_admin_api',
+                        'before': {'vip_level': previous_level},
+                        'after': {'vip_level': vip_level},
+                    },
+                )
             return Response({'message': f'VIP updated to {account.vip_level}', 'vip_level': account.vip_level}, status=status.HTTP_200_OK)
         elif field == 'kyc':
             # Accept both 'kyc_status' and the legacy frontend key
@@ -1303,8 +1380,72 @@ class AdminUserUpdateView(APIView):
             kyc_status = request.data.get('kyc_status', request.data.get('status'))
             if kyc_status not in ('unverified', 'pending', 'verified', 'rejected'):
                 return Response({'error': 'Invalid KYC status'}, status=status.HTTP_400_BAD_REQUEST)
-            account.kyc_status = kyc_status
-            account.save(update_fields=['kyc_status', 'updated_at'])
+            previous_status = account.kyc_status
+            with transaction.atomic():
+                account.kyc_status = kyc_status
+                account.save(update_fields=['kyc_status', 'updated_at'])
+                record_admin_action(
+                    request, kyc_action_name(kyc_status), 'GoalignAccount',
+                    str(account.id), target_account=account,
+                    metadata={
+                        'source': 'react_admin_api',
+                        'before': {'kyc_status': previous_status},
+                        'after': {'kyc_status': kyc_status},
+                        'reason': str(request.data.get('reason') or ''),
+                    },
+                )
             return Response({'message': f'KYC status updated to {account.kyc_status}', 'kyc_status': account.kyc_status}, status=status.HTTP_200_OK)
 
         return Response({'error': 'Invalid field'}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class AdminAuditLogView(APIView):
+    """GET /api/admin/audit-log?action=&target_user=&page=&page_size=
+
+    Read-only, admin-only. ``target_user`` accepts a Goalign account
+    id or an email (substring, case-insensitive). There is deliberately
+    no create/update/delete endpoint: entries are append-only.
+    """
+
+    permission_classes = [IsGoalignAdmin]
+
+    def get(self, request):
+        entries = AuditLog.objects.select_related('actor').order_by('-timestamp', '-id')
+        action = (request.query_params.get('action') or '').strip()
+        if action:
+            entries = entries.filter(action=action)
+        target_user = (
+            request.query_params.get('target_user')
+            or request.query_params.get('target_account')
+            or ''
+        ).strip()
+        if target_user:
+            if target_user.isdigit():
+                entries = entries.filter(target_account_id=int(target_user))
+            else:
+                entries = entries.filter(metadata__target_email__icontains=target_user)
+
+        page, page_size = _admin_page_params(request)
+        page_entries, meta = _paginate(entries, page, page_size)
+        data = [
+            {
+                'id': e.id,
+                'timestamp': e.timestamp.isoformat() if e.timestamp else None,
+                'action': e.action,
+                'actor': {
+                    'id': e.actor_id,
+                    'username': e.actor.get_username() if e.actor else None,
+                    'email': e.actor.email if e.actor else None,
+                    'account_id': e.actor_account_id,
+                },
+                'target_type': e.target_type,
+                'target_identifier': e.target_identifier,
+                'target_account_id': e.target_account_id,
+                'metadata': sanitize_metadata(e.metadata or {}),
+                'ip_address': str(e.ip_address) if e.ip_address else None,
+                'user_agent': e.user_agent,
+                'request_id': e.request_id,
+            }
+            for e in page_entries
+        ]
+        return Response({'entries': data, **meta}, status=status.HTTP_200_OK)

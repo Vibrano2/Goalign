@@ -11,7 +11,8 @@ from .views import (
     VIPStatusView, VIPUpgradeView,
     AdminStatsView,
     AdminUsersView,
-    AdminKycApplicationView, AdminWithdrawalsView, AdminWithdrawalActionView, AdminFundUserView, AdminUserUpdateView
+    AdminKycApplicationView, AdminWithdrawalsView, AdminWithdrawalActionView, AdminFundUserView, AdminUserUpdateView,
+    AdminAuditLogView
 )
 
 urlpatterns = [
@@ -104,4 +105,6 @@ urlpatterns = [
     path('admin/user/<str:userId>/kyc-application/', AdminKycApplicationView.as_view(), name='admin_kyc_application_slash'),
     path('admin/user/<str:userId>/<str:field>', AdminUserUpdateView.as_view(), name='admin_user_update'),
     path('admin/user/<str:userId>/<str:field>/', AdminUserUpdateView.as_view(), name='admin_user_update_slash'),
+    path('admin/audit-log', AdminAuditLogView.as_view(), name='admin_audit_log'),
+    path('admin/audit-log/', AdminAuditLogView.as_view(), name='admin_audit_log_slash'),
 ]

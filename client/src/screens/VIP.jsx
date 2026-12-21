@@ -13,10 +13,102 @@ const VIP = () => {
   const [upgrading, setUpgrading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [subscription, setSubscription] = useState(null);
+  const [subPlans, setSubPlans] = useState([]);
+  const [subCurrency, setSubCurrency] = useState('USD');
+  const [subUnavailable, setSubUnavailable] = useState(false);
+  const [subscribing, setSubscribing] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
-  useEffect(() => {
-    fetchVipStatus();
-  }, [user]);
+  const fetchSubscription = async () => {
+    if (!user) return;
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/vip/subscription`);
+      if (response.status === 503) {
+        setSubUnavailable(true);
+        return;
+      }
+      if (response.ok) {
+        const data = await response.json();
+        setSubscription(data.subscription);
+        setSubPlans(data.plans || []);
+        setSubCurrency(data.currency || 'USD');
+        setSubUnavailable(false);
+      }
+    } catch (err) {
+      console.error('Failed to fetch VIP subscription', err);
+      setSubUnavailable(true);
+    }
+  };
+
+  const handleSubscribe = async () => {
+    if (!selectedTier) {
+      setError('Please select a VIP package to subscribe.');
+      return;
+    }
+    setError('');
+    setSuccess('');
+    setSubscribing(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/vip/subscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ level: selectedTier })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Failed to start subscription');
+      if (data.approval_url) {
+        // Ivorypay hosted page: wallet connection + allowance approval.
+        window.location.href = data.approval_url;
+        return;
+      }
+      setSuccess('Subscription started.');
+      fetchSubscription();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSubscribing(false);
+    }
+  };
+
+  const handleCancelSubscription = async () => {
+    setError('');
+    setSuccess('');
+    setCancelling(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/vip/subscription/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Failed to cancel subscription');
+      setSuccess(data.message || 'Subscription cancelled.');
+      fetchSubscription();
+      fetchVipStatus();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleReapproval = async () => {
+    setError('');
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/vip/subscription/re-approval`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Failed to get re-approval link');
+      if (data.approval_url) window.location.href = data.approval_url;
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const planPrice = (level, fallback) => {
+    const plan = subPlans.find((p) => p.level === level);
+    return plan ? plan.amount : fallback;
+  };
 
   const fetchVipStatus = async () => {
     if (!user) return;
@@ -69,6 +161,12 @@ const VIP = () => {
       setUpgrading(false);
     }
   };
+
+  useEffect(() => {
+    fetchVipStatus();
+    fetchSubscription();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
 
   if (loading) return <div className="min-h-screen bg-[#f5f6fa] flex items-center justify-center">Loading VIP...</div>;
 
@@ -140,6 +238,53 @@ const VIP = () => {
             </div>
           </div>
 
+          {/* Current subscription */}
+          {!subUnavailable && subscription && (
+            <div className="px-4 mb-6">
+              <div className="bg-white rounded-xl shadow-md p-4">
+                <div className="flex justify-between items-center">
+                  <div>
+                    <div className="font-bold text-gray-800 text-sm">
+                      VIP {subscription.level} subscription
+                    </div>
+                    <div className="text-xs text-gray-500 mt-1 capitalize">
+                      Status: {subscription.status.replace('_', ' ')}
+                      {subscription.current_period_end && (
+                        <> · {subscription.status === 'cancelled' ? 'VIP until' : 'Renews'} {new Date(subscription.current_period_end).toLocaleDateString()}</>
+                      )}
+                    </div>
+                    {subscription.status === 'pending_approval' && (
+                      <div className="text-xs text-orange-500 mt-1">
+                        Approval pending — complete it on the Ivorypay page to activate.
+                      </div>
+                    )}
+                    {subscription.status === 'payment_failed' && (
+                      <div className="text-xs text-red-500 mt-1">
+                        Last payment failed{subscription.failure_reason ? `: ${subscription.failure_reason}` : ''}. VIP stays until the period ends.
+                      </div>
+                    )}
+                  </div>
+                  {subscription.status === 're_approval' ? (
+                    <button
+                      onClick={handleReapproval}
+                      className="bg-[#2185ff] text-white rounded-full px-4 py-2 font-bold text-xs shadow hover:bg-blue-600 transition"
+                    >
+                      Re-approve
+                    </button>
+                  ) : subscription.status !== 'cancelled' && (
+                    <button
+                      onClick={handleCancelSubscription}
+                      disabled={cancelling}
+                      className="bg-white border border-red-200 text-red-500 rounded-full px-4 py-2 font-bold text-xs hover:bg-red-50 transition disabled:opacity-50"
+                    >
+                      {cancelling ? 'Cancelling...' : 'Cancel'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* VIP Packages */}
           <div className="px-4">
             <div className="flex items-center space-x-1 mb-4">
@@ -175,7 +320,11 @@ const VIP = () => {
                       </div>
                       
                       <div className="flex items-center space-x-2">
-                        <span className="text-orange-500 font-bold text-sm">${pkg.price}.00</span>
+                        {subUnavailable ? (
+                          <span className="text-orange-500 font-bold text-sm">${pkg.price}.00</span>
+                        ) : (
+                          <span className="text-orange-500 font-bold text-sm">{subCurrency} {planPrice(pkg.level, pkg.price)}/mo</span>
+                        )}
                         <div className={`w-5 h-5 rounded-full flex items-center justify-center ${selectedTier === pkg.level ? 'bg-[#2185ff] text-white' : 'border border-gray-400/50'}`}>
                           {selectedTier === pkg.level && <CheckCircle className="w-4 h-4" />}
                         </div>
@@ -196,6 +345,27 @@ const VIP = () => {
               {error && <div className="text-xs text-red-500 flex items-center"><ShieldAlert className="w-3 h-3 mr-1"/>{error}</div>}
               {success && <div className="text-xs text-green-500 flex items-center"><CheckCircle className="w-3 h-3 mr-1"/>{success}</div>}
               
+              {!subUnavailable ? (
+                <>
+                  <div className="text-[11px] text-gray-500 leading-tight">
+                    Monthly subscription billed in crypto via Ivorypay. You approve a
+                    token allowance on Ivorypay's secure page; VIP activates after the
+                    first charge confirms. Cancel anytime — VIP stays until the
+                    period ends.
+                  </div>
+                  <button
+                    onClick={handleSubscribe}
+                    disabled={subscribing}
+                    className="w-full bg-[#2185ff] text-white rounded-full py-3.5 font-bold text-sm shadow-lg shadow-blue-500/30 hover:bg-blue-600 transition disabled:opacity-50"
+                  >
+                    {subscribing ? 'Redirecting to Ivorypay...' : 'Subscribe with Ivorypay'}
+                  </button>
+                </>
+              ) : (
+                <>
+              <div className="text-[11px] text-orange-500 leading-tight">
+                VIP subscriptions are currently unavailable.
+              </div>
               <div className="bg-gray-100 rounded-lg py-3 px-4 flex items-center justify-between text-sm">
                 <span className="text-gray-600">Balance ( <span className="font-bold text-gray-800">{vipStatus?.balance?.toFixed(2) || '0.00'}</span> )</span>
                 <div className="w-5 h-5 rounded-full bg-[#2185ff] text-white flex items-center justify-center">
@@ -218,6 +388,8 @@ const VIP = () => {
               >
                 {upgrading ? 'Processing...' : 'Upgrade now'}
               </button>
+                </>
+              )}
             </div>
           </div>
         </>

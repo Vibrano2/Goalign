@@ -35,6 +35,7 @@ INSTALLED_APPS = [
     'apps.wallets',
     'apps.audit',
     'apps.trading',
+    'apps.payments',
 ]
 
 MIDDLEWARE = [
@@ -110,4 +111,78 @@ SIMPLE_JWT = {
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,
     'UPDATE_LAST_LOGIN': True,
+}
+
+
+# Ivorypay Business (IVB / Merchant API) — real deposits & payouts.
+# The secret key is server-side only; never expose it to the frontend.
+# IVORYPAY_ENABLED without a key fails closed (endpoints return 503);
+# there is no fallback to mock crediting.
+IVORYPAY_ENABLED = os.getenv('IVORYPAY_ENABLED', 'false').lower() == 'true'
+IVORYPAY_SECRET_KEY = os.getenv('IVORYPAY_SECRET_KEY', '')
+IVORYPAY_ENVIRONMENT = os.getenv('IVORYPAY_ENVIRONMENT', 'TEST').upper()
+IVORYPAY_BASE_URL = os.getenv(
+    'IVORYPAY_BASE_URL', 'https://api.ivorypay.io/api/v1'
+).rstrip('/')
+IVORYPAY_TIMEOUT_SECONDS = float(os.getenv('IVORYPAY_TIMEOUT_SECONDS', '20'))
+# Pricing currency sent as baseFiat on crypto collections.
+IVORYPAY_BASE_FIAT = os.getenv('IVORYPAY_BASE_FIAT', 'NGN').upper()
+# Allowlists (docs: collections USDT/USDC on BSC_MAINNET/POLYGON, plus
+# BSC_TESTNET in TEST; payouts also MAINNET/SOLANA/BITCOIN rails).
+# Account-level route activation still applies on Ivorypay's side.
+IVORYPAY_CRYPTO_DEPOSIT_NETWORKS = {
+    'USDT': ['BSC_MAINNET', 'POLYGON', 'BSC_TESTNET'],
+    'USDC': ['BSC_MAINNET', 'POLYGON', 'BSC_TESTNET'],
+}
+IVORYPAY_CRYPTO_PAYOUT_NETWORKS = {
+    'USDT': ['BSC_MAINNET', 'POLYGON', 'MAINNET', 'SOLANA', 'BSC_TESTNET'],
+    'USDC': ['BSC_MAINNET', 'POLYGON', 'MAINNET', 'SOLANA', 'BSC_TESTNET'],
+    'BTC': ['BITCOIN'],
+    'ETH': ['MAINNET'],
+    'SOL': ['SOLANA'],
+}
+IVORYPAY_FIAT_CURRENCIES = [
+    'NGN', 'ZAR', 'USD', 'XOF', 'XAF', 'KES', 'CDF', 'RWF', 'SLE',
+    'UGX', 'ZMW', 'GHS',
+]
+IVORYPAY_MOBILE_MONEY_CURRENCIES = [
+    'XOF', 'XAF', 'KES', 'CDF', 'RWF', 'SLE', 'UGX', 'ZMW',
+]
+# Fiat payout (bank transfer) currencies per IVB fiat-transfer docs.
+# Bank list / account resolution validate against this, not the
+# broader collection list above.
+IVORYPAY_BANK_PAYOUT_CURRENCIES = [
+    'NGN', 'KES', 'GHS', 'ZAR', 'XOF', 'USD',
+]
+# Fiat/mobile-money deposits settle into this token balance.
+IVORYPAY_SETTLEMENT_TOKEN = os.getenv('IVORYPAY_SETTLEMENT_TOKEN', 'USDT').upper()
+
+# VIP subscriptions (Ivorypay recurring crypto billing). Prices are
+# MONTHLY subscription prices in IVORYPAY_VIP_CURRENCY, defaulting to
+# the VIP package prices shown in the client. Adjust BEFORE first use:
+# the Ivorypay planCode is created lazily per level and stored; if the
+# configured amount/currency/interval later differs from the stored
+# plan, a NEW Ivorypay plan is created for new subscribers (existing
+# subscribers keep their original plan/price until they re-subscribe).
+# The plan currency must be enabled for the business in Ivorypay
+# (COLLECTION_CURRENCY_NOT_ENABLED otherwise).
+IVORYPAY_VIP_CURRENCY = os.getenv('IVORYPAY_VIP_CURRENCY', 'USD').upper()
+IVORYPAY_VIP_PLANS = {
+    1: {'amount': '50', 'interval': 'MONTHLY'},
+    2: {'amount': '500', 'interval': 'MONTHLY'},
+    3: {'amount': '3000', 'interval': 'MONTHLY'},
+    4: {'amount': '5000', 'interval': 'MONTHLY'},
+    5: {'amount': '10000', 'interval': 'MONTHLY'},
+    6: {'amount': '50000', 'interval': 'MONTHLY'},
+    7: {'amount': '100000', 'interval': 'MONTHLY'},
+    8: {'amount': '300000', 'interval': 'MONTHLY'},
+}
+
+# Mobile-money phone country must match the currency's countries
+# (docs: XOF = Senegal/Côte d'Ivoire/Benin/Burkina Faso, etc.).
+IVORYPAY_MOBILE_MONEY_CALLING_CODES = {
+    'XOF': ['221', '225', '229', '226'],
+    'XAF': ['237', '241', '242'],
+    'KES': ['254'], 'ZMW': ['260'], 'UGX': ['256'], 'RWF': ['250'],
+    'CDF': ['243'], 'SLE': ['232'],
 }

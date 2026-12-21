@@ -16,8 +16,24 @@ const Wallet = () => {
   const [withdrawAsset, setWithdrawAsset] = useState('USDT');
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [withdrawAddress, setWithdrawAddress] = useState('');
-  const [withdrawNetwork, setWithdrawNetwork] = useState('TRX');
+  const [withdrawNetwork, setWithdrawNetwork] = useState('BSC_MAINNET');
+  const [withdrawMethod, setWithdrawMethod] = useState('crypto');
+  const [withdrawFiatCurrency, setWithdrawFiatCurrency] = useState('XOF');
+  const [withdrawAccountNumber, setWithdrawAccountNumber] = useState('');
+  const [withdrawBankCode, setWithdrawBankCode] = useState('');
+  const [withdrawAccountName, setWithdrawAccountName] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Bank-transfer payout: bank directory + account resolution.
+  const [withdrawBankPayoutCode, setWithdrawBankPayoutCode] = useState('');
+  const [payoutBanks, setPayoutBanks] = useState([]);
+  const [banksLoading, setBanksLoading] = useState(false);
+  const [banksError, setBanksError] = useState('');
+  const [resolvedAccount, setResolvedAccount] = useState(null);
+  const [resolutionConfirmed, setResolutionConfirmed] = useState(false);
+  const [resolveError, setResolveError] = useState('');
+  const [isResolving, setIsResolving] = useState(false);
+  const [resolutionUnavailable, setResolutionUnavailable] = useState(false);
+  const [resolutionAck, setResolutionAck] = useState(false);
 
   // Transfer States
   const [transferAsset, setTransferAsset] = useState('USDT');
@@ -26,17 +42,30 @@ const Wallet = () => {
   const [transferAmount, setTransferAmount] = useState('');
   const [isTransferring, setIsTransferring] = useState(false);
 
-  // Deposit States
+  // Deposit States (Ivorypay Business collections, mode API)
   const [depositAsset, setDepositAsset] = useState('USDT');
-  
   const SUPPORTED_NETWORKS = {
-    USDT: ['TRX (TRC20)', 'ETH (ERC20)', 'BSC (BEP20)'],
-    BTC: ['BTC (Bitcoin)'],
-    ETH: ['ETH (ERC20)']
+    USDT: ['BSC_MAINNET', 'POLYGON', 'BSC_TESTNET'],
+    USDC: ['BSC_MAINNET', 'POLYGON', 'BSC_TESTNET'],
   };
-  
+  const PAYOUT_NETWORKS = {
+    USDT: ['BSC_MAINNET', 'POLYGON', 'MAINNET', 'SOLANA'],
+    USDC: ['BSC_MAINNET', 'POLYGON', 'MAINNET', 'SOLANA'],
+    BTC: ['BITCOIN'],
+    ETH: ['MAINNET'],
+    SOL: ['SOLANA'],
+  };
+  const FIAT_CURRENCIES = ['XOF', 'NGN', 'KES', 'ZAR', 'USD', 'XAF', 'GHS'];
+  const BANK_PAYOUT_CURRENCIES = ['NGN', 'KES', 'GHS', 'ZAR', 'XOF', 'USD'];
   const [depositNetwork, setDepositNetwork] = useState(SUPPORTED_NETWORKS['USDT'][0]);
-  const [realDepositAddress, setRealDepositAddress] = useState('Generating address...');
+  const [depositAmount, setDepositAmount] = useState('');
+  const [depositFiatCurrency, setDepositFiatCurrency] = useState('XOF');
+  const [depositPhone, setDepositPhone] = useState('');
+  const [depositPayment, setDepositPayment] = useState(null);
+  const [depositError, setDepositError] = useState('');
+  const [isCreatingDeposit, setIsCreatingDeposit] = useState(false);
+  const [depositQuote, setDepositQuote] = useState(null);
+  const [realDepositAddress, setRealDepositAddress] = useState('');
 
   // Handle deposit coin change
   const handleDepositCoinChange = (e) => {
@@ -78,21 +107,108 @@ const Wallet = () => {
   const fetchDepositAddress = async (asset, network) => {
     if (!user) return;
     try {
-      // Extract the actual chain type if network has parentheses, e.g. "TRX (TRC20)" -> "TRX"
-      const chainType = network.includes('(') ? network.split(' ')[0] : network;
-      const res = await fetch(`${API_BASE_URL}/api/wallet/deposit-address?coin=${asset}&network=${chainType}`);
+      const res = await fetch(`${API_BASE_URL}/api/wallet/deposit-address?coin=${asset}&network=${network}`);
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
         setRealDepositAddress(data.address);
+      } else {
+        setRealDepositAddress(data.error || 'Deposit address unavailable');
       }
     } catch (err) {
       console.error('Error fetching deposit address:', err);
+      setRealDepositAddress('Deposit address unavailable');
     }
   };
 
+  const depositRequestBody = () => (depositMethod === 'Crypto'
+    ? { method: 'crypto', token: depositAsset, network: depositNetwork, amount: depositAmount }
+    : {
+        method: depositMethod === 'MobileMoney' ? 'mobile_money' : 'fiat',
+        fiat_currency: depositFiatCurrency,
+        amount: depositAmount,
+        phone_number: depositPhone || undefined,
+      });
+
+  const requestDepositQuote = async () => {
+    if (!depositAmount || parseFloat(depositAmount) <= 0) {
+      setDepositError('Enter a valid deposit amount');
+      return;
+    }
+    setIsCreatingDeposit(true);
+    setDepositError('');
+    setDepositPayment(null);
+    setDepositQuote(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/wallet/deposit/ivorypay/quote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(depositRequestBody()),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) setDepositQuote(data);
+      else setDepositError(data.error || 'Could not get a quote');
+    } catch {
+      setDepositError('Network error getting quote');
+    }
+    setIsCreatingDeposit(false);
+  };
+
+  const createIvorypayDeposit = async () => {
+    if (!depositAmount || parseFloat(depositAmount) <= 0) {
+      setDepositError('Enter a valid deposit amount');
+      return;
+    }
+    setIsCreatingDeposit(true);
+    setDepositError('');
+    setDepositPayment(null);
+    try {
+      const body = depositRequestBody();
+      if (depositMethod !== 'Crypto' && depositQuote) {
+        body.reference = depositQuote.reference;
+        body.collection_quote = depositQuote.quote.collection_quote;
+      }
+      const res = await fetch(`${API_BASE_URL}/api/wallet/deposit/ivorypay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.payment) setDepositPayment(data.payment);
+      if (!res.ok) {
+        setDepositError(data.error || 'Could not create deposit');
+        if ((data.error || '').includes('quoted total')) setDepositQuote(null);
+      } else {
+        setDepositQuote(null);
+      }
+    } catch {
+      setDepositError('Network error creating deposit');
+    }
+    setIsCreatingDeposit(false);
+  };
+
+  // Poll deposit status until terminal (webhook usually beats this).
+  useEffect(() => {
+    if (!depositPayment?.reference) return undefined;
+    if (['success', 'failed', 'expired', 'mismatch'].includes(depositPayment.status)) {
+      return undefined;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/api/wallet/deposit/ivorypay/${depositPayment.reference}`);
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.payment) {
+          setDepositPayment(data.payment);
+          if (data.payment.status === 'success') fetchBalances();
+        }
+      } catch { /* keep polling */ }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [depositPayment?.reference, depositPayment?.status]);
+
   useEffect(() => {
     if (activeTab === 'Deposit' && depositMethod === 'Crypto' && user) {
-      setRealDepositAddress('Generating address...');
+      setRealDepositAddress('Loading your permanent address...');
       fetchDepositAddress(depositAsset, depositNetwork);
     } else if (activeTab === 'Transaction History' && user) {
       fetchWithdrawals();
@@ -102,6 +218,90 @@ const Wallet = () => {
   useEffect(() => {
     fetchBalances();
   }, [user]);
+
+  const resetBankResolution = (keepUnavailable = false) => {
+    setResolvedAccount(null);
+    setResolutionConfirmed(false);
+    setResolveError('');
+    if (!keepUnavailable) setResolutionUnavailable(false);
+    setResolutionAck(false);
+  };
+
+  // Bank directory for bank-transfer withdrawals, per currency.
+  useEffect(() => {
+    if (withdrawMethod !== 'bank_transfer' || !user) return undefined;
+    let cancelled = false;
+    (async () => {
+      setBanksLoading(true);
+      setBanksError('');
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/api/wallet/payout-banks?currency=${withdrawFiatCurrency}`);
+        const data = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        if (res.ok && Array.isArray(data.banks)) {
+          setPayoutBanks(data.banks);
+          if (data.banks.length === 0) {
+            setBanksError(`No payout banks available for ${withdrawFiatCurrency}.`);
+            setResolutionUnavailable(true);
+          }
+        } else {
+          setPayoutBanks([]);
+          setBanksError(data.error || 'Bank list unavailable.');
+          setResolutionUnavailable(true);
+        }
+      } catch {
+        if (!cancelled) {
+          setPayoutBanks([]);
+          setBanksError('Bank list unavailable (network error).');
+          setResolutionUnavailable(true);
+        }
+      }
+      if (!cancelled) setBanksLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, [withdrawMethod, withdrawFiatCurrency, user]);
+
+  const resolveBankAccount = async () => {
+    if (!withdrawBankPayoutCode) { setResolveError('Select a bank first.'); return; }
+    if (!withdrawAccountNumber) { setResolveError('Enter the bank account number.'); return; }
+    if (withdrawFiatCurrency === 'ZAR' && !withdrawAccountName) {
+      setResolveError('Enter the account holder name (required for ZAR).');
+      return;
+    }
+    setIsResolving(true);
+    setResolveError('');
+    setResolvedAccount(null);
+    setResolutionConfirmed(false);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/wallet/payout-account/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          account_number: withdrawAccountNumber,
+          bank_code: withdrawBankPayoutCode,
+          currency: withdrawFiatCurrency,
+          account_name: withdrawAccountName || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.account_name) {
+        setResolvedAccount(data);
+        setWithdrawAccountName(data.account_name);
+        setResolutionUnavailable(false);
+        setResolutionAck(false);
+      } else if (res.status >= 502 || res.status === 503) {
+        setResolutionUnavailable(true);
+        setResolveError(data.error || 'Account resolution is unavailable right now.');
+      } else {
+        setResolveError(data.error || 'Account could not be resolved. Check the details.');
+      }
+    } catch {
+      setResolutionUnavailable(true);
+      setResolveError('Account resolution is unavailable (network error).');
+    }
+    setIsResolving(false);
+  };
 
   const assetNames = { USDT: 'Tether', BTC: 'Bitcoin', ETH: 'Ethereum' };
   
@@ -207,127 +407,227 @@ const Wallet = () => {
     </div>
   );
 
-  const renderDeposit = () => (
+  const renderDeposit = () => {
+    const details = depositPayment?.collection_details || {};
+    const instructions = details.paymentInstructions?.steps || [];
+    return (
     <div className="bg-white p-6 rounded-xl shadow-sm border border-blue-50 max-w-2xl mx-auto">
       <h3 className="text-xl font-bold text-primary mb-6">Deposit Funds</h3>
-      
-      <div className="flex space-x-4 mb-8">
-        <button 
-          onClick={() => setDepositMethod('Crypto')}
-          className={`flex-1 py-3 rounded-md font-bold transition ${depositMethod === 'Crypto' ? 'bg-primary text-white' : 'bg-gray-100 text-secondary hover:bg-gray-200'}`}
-        >
-          Deposit Crypto
-        </button>
-        <button 
-          onClick={() => setDepositMethod('Fiat')}
-          className={`flex-1 py-3 rounded-md font-bold transition ${depositMethod === 'Fiat' ? 'bg-primary text-white' : 'bg-gray-100 text-secondary hover:bg-gray-200'}`}
-        >
-          Buy with Fiat
-        </button>
+
+      <div className="flex space-x-2 mb-8">
+        {[['Crypto', 'Deposit Crypto'], ['MobileMoney', 'Mobile Money'], ['Fiat', 'Bank / Fiat']].map(([value, label]) => (
+          <button
+            key={value}
+            onClick={() => { setDepositMethod(value); setDepositPayment(null); setDepositQuote(null); setDepositError(''); }}
+            className={`flex-1 py-3 rounded-md font-bold transition ${depositMethod === value ? 'bg-primary text-white' : 'bg-gray-100 text-secondary hover:bg-gray-200'}`}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      {depositMethod === 'Crypto' ? (
-        <div className="space-y-6">
-          <div>
-            <label className="block text-sm font-medium text-secondary mb-1">Select Coin</label>
-            <select 
-              value={depositAsset} 
-              onChange={handleDepositCoinChange} 
-              className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent"
-            >
-              <option value="USDT">USDT (Tether)</option>
-              <option value="BTC">BTC (Bitcoin)</option>
-              <option value="ETH">ETH (Ethereum)</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-secondary mb-1">Select Network</label>
-            <select 
-              value={depositNetwork} 
-              onChange={(e) => setDepositNetwork(e.target.value)} 
-              className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent"
-            >
-              {SUPPORTED_NETWORKS[depositAsset].map(net => (
-                <option key={net} value={net}>{net}</option>
-              ))}
-            </select>
-          </div>
-          <div className="bg-blue-50 p-6 rounded-lg border border-blue-100 flex flex-col items-center justify-center">
-            <div className="w-40 h-40 bg-white border border-gray-200 p-2 mb-4 shadow-sm flex items-center justify-center">
-              {realDepositAddress === 'Generating address...' ? (
-                <span className="text-secondary text-sm text-center px-4 animate-pulse">{realDepositAddress}</span>
-              ) : (
-                <QRCodeSVG value={realDepositAddress} size={140} />
-              )}
+      <div className="space-y-6">
+        {depositMethod === 'Crypto' ? (
+          <>
+            <div>
+              <label className="block text-sm font-medium text-secondary mb-1">Select Coin</label>
+              <select value={depositAsset} onChange={handleDepositCoinChange}
+                className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent">
+                <option value="USDT">USDT (Tether)</option>
+                <option value="USDC">USDC (USD Coin)</option>
+              </select>
             </div>
-            <div className="w-full mb-4">
-              <label className="block text-xs font-medium text-secondary mb-1 text-center">Deposit Address</label>
-              <div className="flex items-center">
-                <input readOnly value={realDepositAddress} className="w-full px-3 py-2 bg-white border border-blue-200 rounded-l-md text-sm text-primary font-mono text-center" />
-                <button 
-                  onClick={() => navigator.clipboard.writeText(realDepositAddress)}
-                  className="bg-accent text-primary px-4 py-2 rounded-r-md font-bold text-sm hover:bg-opacity-90 transition"
-                >
-                  Copy
-                </button>
+            <div>
+              <label className="block text-sm font-medium text-secondary mb-1">Select Network</label>
+              <select value={depositNetwork} onChange={(e) => setDepositNetwork(e.target.value)}
+                className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent">
+                {SUPPORTED_NETWORKS[depositAsset].map(net => (
+                  <option key={net} value={net}>{net}</option>
+                ))}
+              </select>
+            </div>
+          </>
+        ) : (
+          <>
+            <div>
+              <label className="block text-sm font-medium text-secondary mb-1">Currency</label>
+              <select value={depositFiatCurrency} onChange={(e) => setDepositFiatCurrency(e.target.value)}
+                className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent">
+                {FIAT_CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <p className="text-xs text-secondary mt-1">Credited to your USDT balance at the settled amount after fees.</p>
+            </div>
+            {depositMethod === 'MobileMoney' && (
+              <div>
+                <label className="block text-sm font-medium text-secondary mb-1">Mobile Money Number (with country code)</label>
+                <input type="tel" value={depositPhone} onChange={(e) => setDepositPhone(e.target.value)}
+                  placeholder="+22997000000"
+                  className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent font-mono text-sm" />
               </div>
-            </div>
-          </div>
-          <p className="text-xs text-secondary text-center mt-2">
-            Send only {depositAsset} to this deposit address. Sending coin or token other than {depositAsset} to this address may result in the loss of your deposit.
-          </p>
+            )}
+          </>
+        )}
+
+        <div>
+          <label className="block text-sm font-medium text-secondary mb-1">
+            Amount {depositMethod === 'Crypto' ? `(${depositAsset})` : `(${depositFiatCurrency})`}
+          </label>
+          <input type="number" min="0" step="any" value={depositAmount}
+            onChange={(e) => { setDepositAmount(e.target.value); setDepositQuote(null); }} placeholder="0.00"
+            className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent font-mono" />
         </div>
-      ) : (
-        <div className="space-y-4">
-          <p className="text-secondary text-sm mb-6 text-center">Select a payment provider to buy crypto directly with your local currency.</p>
-          <button onClick={() => alert("Redirecting to Bybit P2P...")} className="w-full flex items-center justify-between p-4 border border-blue-100 rounded-lg hover:border-accent hover:shadow-md transition group">
-            <div className="flex items-center space-x-4">
-              <div className="w-10 h-10 bg-[#FFB11A] rounded-full flex items-center justify-center font-bold text-primary">B</div>
-              <div className="text-left">
-                <div className="font-bold text-primary">Bybit P2P / Fiat</div>
-                <div className="text-xs text-secondary">Bank Transfer, Cards, Local Wallets</div>
-              </div>
-            </div>
-            <span className="text-accent group-hover:translate-x-1 transition-transform">→</span>
+
+        {depositError && (
+          <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-md px-4 py-3">{depositError}</div>
+        )}
+
+        {depositMethod !== 'Crypto' && depositQuote && (
+          <div className="bg-gray-50 p-4 rounded-lg border border-gray-100 space-y-2 text-sm">
+            <div className="flex justify-between"><span className="text-secondary">Deposit amount</span><span className="font-mono">{depositQuote.quote.principal_amount} {depositQuote.quote.currency}</span></div>
+            {depositQuote.quote.fee_bearer === 'CUSTOMER' ? (
+              <div className="flex justify-between"><span className="text-secondary">Ivorypay fee</span><span className="font-mono">{depositQuote.quote.platform_fee} {depositQuote.quote.currency}</span></div>
+            ) : (
+              <div className="flex justify-between"><span className="text-secondary">Ivorypay fee</span><span className="font-medium text-green-700">Absorbed by platform</span></div>
+            )}
+            <div className="flex justify-between font-bold text-primary"><span>You pay</span><span className="font-mono">{depositQuote.quote.total_amount} {depositQuote.quote.currency}</span></div>
+            <p className="text-xs text-secondary">Quote expires {depositQuote.quote.expires_at ? new Date(depositQuote.quote.expires_at).toLocaleTimeString() : 'in 5 minutes'}.</p>
+          </div>
+        )}
+
+        {depositMethod === 'Crypto' || depositQuote ? (
+          <button onClick={createIvorypayDeposit} disabled={isCreatingDeposit}
+            className="w-full py-4 bg-primary text-white rounded-md font-bold text-lg hover:bg-opacity-90 transition disabled:opacity-50">
+            {isCreatingDeposit ? 'Creating deposit...' : depositMethod === 'Crypto' ? 'Create Deposit' : 'Confirm & Pay'}
           </button>
-          
-          <button onClick={() => alert("Redirecting to Ivorypay Checkout...")} className="w-full flex items-center justify-between p-4 border border-blue-100 rounded-lg hover:border-accent hover:shadow-md transition group">
-            <div className="flex items-center space-x-4">
-              <div className="w-10 h-10 bg-[#000000] rounded-full flex items-center justify-center font-bold text-white">IP</div>
-              <div className="text-left">
-                <div className="font-bold text-primary">Ivorypay Checkout</div>
-                <div className="text-xs text-secondary">Stablecoin payments, Mobile Money</div>
-              </div>
-            </div>
-            <span className="text-accent group-hover:translate-x-1 transition-transform">→</span>
+        ) : (
+          <button onClick={requestDepositQuote} disabled={isCreatingDeposit}
+            className="w-full py-4 bg-primary text-white rounded-md font-bold text-lg hover:bg-opacity-90 transition disabled:opacity-50">
+            {isCreatingDeposit ? 'Getting quote...' : 'Get Quote'}
           </button>
-        </div>
-      )}
+        )}
+
+        {depositPayment && (
+          <div className="bg-blue-50 p-6 rounded-lg border border-blue-100 space-y-3">
+            <div className="flex justify-between text-sm">
+              <span className="text-secondary">Status</span>
+              <span className="font-bold text-primary uppercase">{depositPayment.status}</span>
+            </div>
+            {depositPayment.expected_amount && (
+              <div className="flex justify-between text-sm">
+                <span className="text-secondary">Send exactly</span>
+                <span className="font-mono font-bold text-primary">
+                  {depositPayment.expected_amount} {depositMethod === 'Crypto' ? depositPayment.token : depositPayment.fiat_currency}
+                </span>
+              </div>
+            )}
+            {details.address && (
+              <>
+                <div className="flex justify-center">
+                  <div className="w-40 h-40 bg-white border border-gray-200 p-2 shadow-sm flex items-center justify-center">
+                    <QRCodeSVG value={details.address} size={140} />
+                  </div>
+                </div>
+                <div className="flex items-center">
+                  <input readOnly value={details.address} className="w-full px-3 py-2 bg-white border border-blue-200 rounded-l-md text-sm text-primary font-mono text-center" />
+                  <button onClick={() => navigator.clipboard.writeText(details.address)}
+                    className="bg-accent text-primary px-4 py-2 rounded-r-md font-bold text-sm">Copy</button>
+                </div>
+                <p className="text-xs text-secondary text-center">
+                  Send only {depositPayment.token} on {details.network || depositPayment.network} to this address before it expires.
+                </p>
+              </>
+            )}
+            {details.accountNumber && (
+              <div className="text-sm space-y-1">
+                <div className="flex justify-between"><span className="text-secondary">Bank</span><span className="font-medium">{details.bankName}</span></div>
+                <div className="flex justify-between"><span className="text-secondary">Account number</span><span className="font-mono font-medium">{details.accountNumber}</span></div>
+                <div className="flex justify-between"><span className="text-secondary">Account name</span><span className="font-medium">{details.accountName}</span></div>
+              </div>
+            )}
+            {details.checkoutUrl && (
+              <a href={details.checkoutUrl} target="_blank" rel="noreferrer"
+                className="block text-center w-full py-3 bg-accent text-primary rounded-md font-bold">
+                Approve payment
+              </a>
+            )}
+            {instructions.length > 0 && (
+              <ol className="list-decimal list-inside text-sm text-secondary space-y-1">
+                {instructions.map((step, i) => <li key={i}>{typeof step === 'string' ? step : JSON.stringify(step)}</li>)}
+              </ol>
+            )}
+            {depositPayment.expires_at && depositPayment.status === 'pending' && (
+              <p className="text-xs text-secondary text-center">
+                Expires {new Date(depositPayment.expires_at).toLocaleTimeString()} — status updates automatically.
+              </p>
+            )}
+            {depositPayment.status === 'success' && (
+              <p className="text-sm text-green-700 font-semibold text-center">
+                Deposit credited: {depositPayment.credited_amount} {depositPayment.token}
+              </p>
+            )}
+            {['failed', 'expired', 'mismatch'].includes(depositPayment.status) && (
+              <p className="text-sm text-red-700 font-semibold text-center">
+                Deposit {depositPayment.status}. {depositPayment.failure_reason || ''}
+              </p>
+            )}
+          </div>
+        )}
+
+        {depositMethod === 'Crypto' && (
+          <div className="border-t border-blue-50 pt-4">
+            <p className="text-sm font-medium text-secondary mb-2">Your permanent {depositAsset} address ({depositNetwork})</p>
+            <div className="flex items-center">
+              <input readOnly value={realDepositAddress} className="w-full px-3 py-2 bg-gray-50 border border-blue-200 rounded-l-md text-sm text-primary font-mono text-center" />
+              <button onClick={() => navigator.clipboard.writeText(realDepositAddress)}
+                className="bg-accent text-primary px-4 py-2 rounded-r-md font-bold text-sm">Copy</button>
+            </div>
+            <p className="text-xs text-secondary mt-1">Reuse this address for repeat deposits; credited automatically on confirmation.</p>
+          </div>
+        )}
+      </div>
     </div>
-  );
+    );
+  };
 
   const handleWithdrawSubmit = async () => {
-    if (!withdrawAmount || !withdrawAddress) return alert("Please fill in all fields");
+    if (!withdrawAmount || parseFloat(withdrawAmount) <= 0) return alert("Enter a valid amount");
+    if (withdrawMethod === 'crypto' && !withdrawAddress) return alert("Enter a destination address");
+    if (withdrawMethod !== 'crypto' && !withdrawAccountNumber) return alert("Enter the payout account / mobile money number");
+    if (withdrawMethod === 'bank_transfer' && !withdrawBankPayoutCode) return alert("Select a bank");
+    if (withdrawMethod === 'bank_transfer' && resolvedAccount && !resolutionConfirmed) {
+      return alert("Confirm the resolved account name before submitting");
+    }
+    if (withdrawMethod === 'bank_transfer' && !resolvedAccount
+        && !(resolutionUnavailable && resolutionAck)) {
+      return alert("Resolve the account and confirm the account name before submitting");
+    }
     if (!user) return alert("You must be logged in");
 
     setIsSubmitting(true);
     try {
       const idempotencyKey = crypto.randomUUID ? crypto.randomUUID() : `wd_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-      
+      const body = {
+        asset: withdrawAsset,
+        amount: withdrawAmount,
+        payout_method: withdrawMethod,
+        idempotencyKey,
+      };
+      if (withdrawMethod === 'crypto') {
+        body.address = withdrawAddress;
+        body.network = withdrawNetwork;
+      } else {
+        body.fiat_currency = withdrawFiatCurrency;
+        body.account_number = withdrawAccountNumber;
+        body.bank_code = (withdrawMethod === 'bank_transfer'
+          ? withdrawBankPayoutCode : withdrawBankCode) || undefined;
+        body.account_name = withdrawAccountName || undefined;
+      }
       const res = await fetch(`${API_BASE_URL}/api/wallet/withdraw`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: user.uid || user.dbId,
-          asset: withdrawAsset,
-          amount: parseFloat(withdrawAmount),
-          address: withdrawAddress,
-          network: withdrawNetwork,
-          idempotencyKey
-        })
+        body: JSON.stringify(body)
       });
-      
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         alert(data.message || `Withdrawal request submitted! Status: ${data.status || 'pending'}`);
         setWithdrawAmount('');
@@ -346,59 +646,200 @@ const Wallet = () => {
 
   const renderWithdraw = () => {
     const selectedAssetBalance = spotBalances.find(b => b.asset === withdrawAsset)?.available || "0.00";
-
+    const inputClass = "w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent";
     return (
       <div className="bg-white p-6 rounded-xl shadow-sm border border-blue-50 max-w-2xl mx-auto">
-        <h3 className="text-xl font-bold text-primary mb-6">Withdraw Crypto</h3>
-        
+        <h3 className="text-xl font-bold text-primary mb-6">Withdraw</h3>
         <div className="space-y-6">
           <div>
+            <label className="block text-sm font-medium text-secondary mb-1">Payout Method</label>
+            <select value={withdrawMethod} onChange={e => {
+                setWithdrawMethod(e.target.value);
+                if (e.target.value !== 'crypto' && !['USDT', 'USDC'].includes(withdrawAsset)) setWithdrawAsset('USDT');
+                if (e.target.value === 'bank_transfer'
+                    && !BANK_PAYOUT_CURRENCIES.includes(withdrawFiatCurrency)) {
+                  setWithdrawFiatCurrency('NGN');
+                }
+                resetBankResolution();
+              }} className={inputClass}>
+              <option value="crypto">Crypto address</option>
+              <option value="mobile_money">Mobile money</option>
+              <option value="bank_transfer">Bank transfer</option>
+            </select>
+          </div>
+          <div>
             <label className="block text-sm font-medium text-secondary mb-1">Select Coin</label>
-            <select value={withdrawAsset} onChange={e => setWithdrawAsset(e.target.value)} className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent">
+            <select value={withdrawAsset} onChange={e => {
+                setWithdrawAsset(e.target.value);
+                setWithdrawNetwork((PAYOUT_NETWORKS[e.target.value] || ['BSC_MAINNET'])[0]);
+              }} className={inputClass}>
               <option value="USDT">USDT (Tether)</option>
-              <option value="BTC">BTC (Bitcoin)</option>
-              <option value="ETH">ETH (Ethereum)</option>
+              <option value="USDC">USDC (USD Coin)</option>
+              {withdrawMethod === 'crypto' && <option value="BTC">BTC (Bitcoin)</option>}
+              {withdrawMethod === 'crypto' && <option value="ETH">ETH (Ethereum)</option>}
+              {withdrawMethod === 'crypto' && <option value="SOL">SOL (Solana)</option>}
             </select>
+            {withdrawMethod !== 'crypto' && (
+              <p className="text-xs text-secondary mt-1">Amount is in {withdrawAsset}; converted to {withdrawFiatCurrency} at payout.</p>
+            )}
           </div>
-          <div>
-            <label className="block text-sm font-medium text-secondary mb-1">Send to Address</label>
-            <input type="text" value={withdrawAddress} onChange={e => setWithdrawAddress(e.target.value)} placeholder="Enter Destination Address" className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent font-mono text-sm" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-secondary mb-1">Select Network</label>
-            <select value={withdrawNetwork} onChange={e => setWithdrawNetwork(e.target.value)} className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent">
-              <option value="TRX">TRX (TRC20)</option>
-              <option value="ETH">ETH (ERC20)</option>
-              <option value="BSC">BSC (BEP20)</option>
-            </select>
-          </div>
+
+          {withdrawMethod === 'crypto' ? (
+            <>
+              <div>
+                <label className="block text-sm font-medium text-secondary mb-1">Send to Address</label>
+                <input type="text" value={withdrawAddress} onChange={e => setWithdrawAddress(e.target.value)} placeholder="Enter Destination Address" className={`${inputClass} font-mono text-sm`} />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-secondary mb-1">Select Network</label>
+                <select value={withdrawNetwork} onChange={e => setWithdrawNetwork(e.target.value)} className={inputClass}>
+                  {(PAYOUT_NETWORKS[withdrawAsset] || []).map(net => (
+                    <option key={net} value={net}>{net}</option>
+                  ))}
+                </select>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <label className="block text-sm font-medium text-secondary mb-1">Currency</label>
+                <select value={withdrawFiatCurrency} onChange={e => {
+                    setWithdrawFiatCurrency(e.target.value);
+                    setWithdrawBankPayoutCode('');
+                    resetBankResolution();
+                  }} className={inputClass}>
+                  {(withdrawMethod === 'bank_transfer'
+                    ? BANK_PAYOUT_CURRENCIES : FIAT_CURRENCIES)
+                    .map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-secondary mb-1">
+                  {withdrawMethod === 'mobile_money' ? 'Mobile Money Number (with country code)' : 'Bank Account Number'}
+                </label>
+                <input type="text" value={withdrawAccountNumber} onChange={e => {
+                    setWithdrawAccountNumber(e.target.value);
+                    if (withdrawMethod === 'bank_transfer') resetBankResolution(!!banksError);
+                  }}
+                  placeholder={withdrawMethod === 'mobile_money' ? '+221771234567' : '0123456789'}
+                  className={`${inputClass} font-mono text-sm`} />
+              </div>
+              {withdrawMethod === 'mobile_money' && (
+                <div>
+                  <label className="block text-sm font-medium text-secondary mb-1">Correspondent / Network Code (required in TEST)</label>
+                  <input type="text" value={withdrawBankCode} onChange={e => setWithdrawBankCode(e.target.value)} placeholder="e.g. MTN_BEN" className={`${inputClass} font-mono text-sm`} />
+                  <p className="text-xs text-secondary mt-1">Network is auto-detected from the number in LIVE mode. Benin: MTN / Moov.</p>
+                </div>
+              )}
+              {withdrawMethod === 'bank_transfer' && (
+                <>
+                  <div>
+                    <label className="block text-sm font-medium text-secondary mb-1">Bank</label>
+                    {payoutBanks.length > 0 ? (
+                      <select value={withdrawBankPayoutCode} onChange={e => {
+                          setWithdrawBankPayoutCode(e.target.value);
+                          resetBankResolution(!!banksError);
+                        }} className={inputClass}>
+                        <option value="">Select a bank</option>
+                        {payoutBanks.map(bank => (
+                          <option key={`${bank.code}-${bank.name}`} value={bank.code}>
+                            {bank.name} ({bank.code})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input type="text" value={withdrawBankPayoutCode} onChange={e => {
+                          setWithdrawBankPayoutCode(e.target.value);
+                          resetBankResolution(!!banksError);
+                        }} placeholder="Bank code, e.g. 044" className={`${inputClass} font-mono text-sm`} />
+                    )}
+                    {banksLoading && (
+                      <p className="text-xs text-secondary mt-1">Loading banks…</p>
+                    )}
+                    {banksError && (
+                      <p className="text-xs text-red-600 mt-1">
+                        {banksError} Enter the bank code manually and check
+                        the account details carefully.
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-secondary mb-1">
+                      Account Name{withdrawFiatCurrency === 'ZAR' ? ' (required for ZAR)' : ''}
+                    </label>
+                    <input type="text" value={withdrawAccountName} onChange={e => setWithdrawAccountName(e.target.value)} placeholder="Account holder name" className={inputClass} />
+                  </div>
+                  <div>
+                    <button type="button" onClick={resolveBankAccount}
+                      disabled={isResolving || !withdrawBankPayoutCode || !withdrawAccountNumber}
+                      className="px-4 py-2 bg-primary text-white rounded-md font-medium hover:bg-opacity-90 transition disabled:opacity-50">
+                      {isResolving ? 'Resolving…' : 'Resolve account'}
+                    </button>
+                    {resolveError && (
+                      <p className="text-xs text-red-600 mt-2">{resolveError}</p>
+                    )}
+                    {resolvedAccount && (
+                      <div className="mt-3 p-3 rounded-md border border-blue-200 bg-blue-50">
+                        <p className="text-sm text-secondary">
+                          {resolvedAccount.name_verified
+                            ? 'Account holder' : 'Account holder (as supplied, not bank-verified)'}
+                        </p>
+                        <p className="font-bold text-primary">{resolvedAccount.account_name}</p>
+                        <label className="flex items-center gap-2 mt-2 text-sm text-secondary">
+                          <input type="checkbox" checked={resolutionConfirmed}
+                            onChange={e => setResolutionConfirmed(e.target.checked)} />
+                          This is the correct recipient account
+                        </label>
+                      </div>
+                    )}
+                    {!resolvedAccount && resolutionUnavailable && (
+                      <div className="mt-3 p-3 rounded-md border border-yellow-300 bg-yellow-50">
+                        <p className="text-sm text-secondary">
+                          Account resolution is unavailable, so we cannot
+                          verify the account holder name. Double-check the
+                          bank, account number and account name before
+                          submitting.
+                        </p>
+                        <label className="flex items-center gap-2 mt-2 text-sm text-secondary">
+                          <input type="checkbox" checked={resolutionAck}
+                            onChange={e => setResolutionAck(e.target.checked)} />
+                          I checked the bank account details manually
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </>
+          )}
+
           <div>
             <div className="flex justify-between mb-1">
-              <label className="block text-sm font-medium text-secondary">Withdrawal Amount</label>
+              <label className="block text-sm font-medium text-secondary">Withdrawal Amount ({withdrawAsset})</label>
               <span className="text-xs text-primary font-medium cursor-pointer" onClick={() => setWithdrawAmount(selectedAssetBalance)}>Available: {selectedAssetBalance} {withdrawAsset}</span>
             </div>
             <div className="relative">
-              <input type="number" value={withdrawAmount} onChange={e => setWithdrawAmount(e.target.value)} placeholder="Minimum 10.00" className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent font-mono" />
+              <input type="number" min="0" step="any" value={withdrawAmount} onChange={e => setWithdrawAmount(e.target.value)} placeholder="0.00" className={`${inputClass} font-mono`} />
               <button onClick={() => setWithdrawAmount(selectedAssetBalance)} className="absolute right-3 top-3 text-accent font-bold text-sm hover:opacity-80">MAX</button>
             </div>
           </div>
 
-          <div className="bg-gray-50 p-4 rounded-lg border border-gray-100 space-y-2 text-sm">
-            <div className="flex justify-between">
-              <span className="text-secondary">Network Fee</span>
-              <span className="font-medium text-primary">1.00 {withdrawAsset}</span>
-            </div>
-            <div className="flex justify-between font-bold">
-              <span className="text-primary">Receive Amount</span>
-              <span className="text-primary">{Math.max(0, (parseFloat(withdrawAmount) || 0) - 1).toFixed(2)} {withdrawAsset}</span>
-            </div>
-          </div>
+          <p className="text-xs text-secondary">
+            Withdrawals are reviewed before payout via Ivorypay. Network/provider fees are charged to the platform balance on top of the amount above.
+          </p>
 
-          <button 
-            onClick={handleWithdrawSubmit}
-            disabled={isSubmitting}
-            className="w-full py-4 bg-primary text-white rounded-md font-bold text-lg hover:bg-opacity-90 transition disabled:opacity-50"
-          >
+          {withdrawMethod === 'bank_transfer' && !resolutionConfirmed
+            && !(resolutionUnavailable && resolutionAck) && (
+            <p className="text-xs text-secondary">
+              Resolve the account and confirm the account holder name
+              before submitting.
+            </p>
+          )}
+          <button onClick={handleWithdrawSubmit}
+            disabled={isSubmitting || (withdrawMethod === 'bank_transfer'
+              && !resolutionConfirmed
+              && !(resolutionUnavailable && resolutionAck))}
+            className="w-full py-4 bg-primary text-white rounded-md font-bold text-lg hover:bg-opacity-90 transition disabled:opacity-50">
             {isSubmitting ? 'Processing...' : 'Submit Withdrawal'}
           </button>
         </div>
@@ -606,8 +1047,8 @@ const Wallet = () => {
                   <td className="p-3 text-xs text-secondary">{new Date(w.created_at).toLocaleString()}</td>
                   <td className="p-3 font-bold text-primary">{w.asset}</td>
                   <td className="p-3 font-mono">{parseFloat(w.amount).toFixed(4)}</td>
-                  <td className="p-3 text-xs">{w.network}</td>
-                  <td className="p-3 font-mono text-xs max-w-[120px] truncate" title={w.address}>{w.address}</td>
+                  <td className="p-3 text-xs">{w.network || w.payout_method || 'crypto'}</td>
+                  <td className="p-3 font-mono text-xs max-w-[120px] truncate" title={w.address || w.account_number}>{w.address || w.account_number || '—'}</td>
                   <td className="p-3">
                     <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
                       w.status === 'completed' ? 'bg-green-100 text-green-700' :

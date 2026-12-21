@@ -6,6 +6,7 @@ from .models import (
     P2PAd, P2POrder, CopyAllocation, Stake, KYCApplication
 )
 from apps.audit.export import export_as_csv_action
+from apps.audit.services import KYC_APPLICATION_VIEWED, record_admin_action
 
 
 @admin.register(Order)
@@ -251,3 +252,25 @@ class KYCApplicationAdmin(admin.ModelAdmin):
         url = reverse('admin:kyc_queue')
         return format_html('<a href="{}" style="background: #0077B6; color: white; padding: 2px 8px; border-radius: 4px; font-size: 11px; text-decoration: none; font-weight: 600;">Review in Queue</a>', url)
     review_queue_link.short_description = "Review Action"
+
+    def changeform_view(self, request, object_id=None, form_url='', extra_context=None):
+        # The change form shows the ID document; log the view (never
+        # the document contents) before rendering it.
+        if object_id and request.method == 'GET':
+            application = (
+                KYCApplication.objects.select_related('user')
+                .filter(id=object_id)
+                .first()
+            )
+            if application is not None:
+                record_admin_action(
+                    request, KYC_APPLICATION_VIEWED, 'KYCApplication',
+                    str(application.id), target_account=application.user,
+                    metadata={
+                        'source': 'django_admin_change_form',
+                        'application_id': application.id,
+                        'id_type': application.id_type,
+                        'kyc_status': application.user.kyc_status,
+                    },
+                )
+        return super().changeform_view(request, object_id, form_url, extra_context)

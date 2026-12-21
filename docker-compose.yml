@@ -17,6 +17,7 @@ services:
       - ./django_backend/sql/01-ledger-system.sql:/docker-entrypoint-initdb.d/01-ledger.sql:ro
       - ./django_backend/sql/02-phase1-1-hardening.sql:/docker-entrypoint-initdb.d/02-hardening.sql:ro
       - ./django_backend/sql/03-jwt-auth-legacy-uid.sql:/docker-entrypoint-initdb.d/03-jwt-auth.sql:ro
+      - ./django_backend/sql/05-ivorypay.sql:/docker-entrypoint-initdb.d/05-ivorypay.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-goalign_user} -d ${PGDATABASE:-goalign_db}"]
       interval: 5s
@@ -41,6 +42,11 @@ services:
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:?ALLOWED_HOSTS must be set}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS must be set}
       - ENABLE_MOCK_FINANCE=False
+      - IVORYPAY_ENABLED=${IVORYPAY_ENABLED:-false}
+      - IVORYPAY_SECRET_KEY=${IVORYPAY_SECRET_KEY:-}
+      - IVORYPAY_ENVIRONMENT=${IVORYPAY_ENVIRONMENT:-TEST}
+      - IVORYPAY_BASE_URL=${IVORYPAY_BASE_URL:-https://api.ivorypay.io/api/v1}
+      - IVORYPAY_BASE_FIAT=${IVORYPAY_BASE_FIAT:-NGN}
     ports:
       - "8000:8000"
     depends_on:

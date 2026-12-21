@@ -69,9 +69,15 @@ class DepositAddressView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        # Real deposits: permanent per-customer Ivorypay address.
+        from apps.payments.client import ivorypay_configured
+        if ivorypay_configured():
+            from apps.payments.views import IvorypayPermanentAddressView
+            return IvorypayPermanentAddressView().get(request)
         if not mock_finance_enabled():
             return Response(
-                {'error': 'Deposit addresses are not available.'},
+                {'error': 'Deposit addresses are not available. '
+                          'Use POST /api/wallet/deposit/ivorypay.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         coin = request.query_params.get('coin')
@@ -148,11 +154,9 @@ class WithdrawView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        if not mock_finance_enabled():
-            return Response(
-                {'error': 'Mock deposits are disabled.'},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        # Creating a withdrawal request only locks the caller's own
+        # funds pending admin/provider payout; it is not mock finance
+        # and must work in production.
         account, error = require_own_account(
             request, request.data.get('user_id') or request.data.get('userId')
         )
@@ -162,10 +166,37 @@ class WithdrawView(APIView):
         amount_val = request.data.get('amount')
         address = request.data.get('address')
         network = request.data.get('network')
+        payout_method = str(
+            request.data.get('payout_method')
+            or request.data.get('payoutMethod') or 'crypto').lower()
+        fiat_currency = request.data.get('fiat_currency') or request.data.get('fiatCurrency')
+        account_number = request.data.get('account_number') or request.data.get('accountNumber')
+        bank_code = request.data.get('bank_code') or request.data.get('bankCode')
+        account_name = request.data.get('account_name') or request.data.get('accountName')
         idempotency_key = request.data.get('idempotencyKey') or str(uuid.uuid4())
 
-        if not asset or not amount_val or not address or not network:
+        if payout_method not in ('crypto', 'bank_transfer', 'mobile_money'):
+            return Response({'error': 'Invalid payout method'}, status=status.HTTP_400_BAD_REQUEST)
+        if not asset or not amount_val:
             return Response({'error': 'Missing required withdrawal parameters'}, status=status.HTTP_400_BAD_REQUEST)
+        if payout_method == 'crypto' and (not address or not network):
+            return Response({'error': 'Missing required withdrawal parameters'}, status=status.HTTP_400_BAD_REQUEST)
+        if payout_method in ('bank_transfer', 'mobile_money'):
+            if asset.upper() not in ('USDT', 'USDC'):
+                return Response({'error': 'Fiat/mobile-money withdrawals are denominated in USDT or USDC'}, status=status.HTTP_400_BAD_REQUEST)
+            if not fiat_currency or not account_number:
+                return Response({'error': 'Missing fiat payout destination (currency/account number)'}, status=status.HTTP_400_BAD_REQUEST)
+            if payout_method == 'bank_transfer' and not bank_code:
+                return Response({'error': 'Missing bank code for bank transfer withdrawal'}, status=status.HTTP_400_BAD_REQUEST)
+            if payout_method == 'mobile_money':
+                from django.conf import settings as dj_settings
+                codes = dj_settings.IVORYPAY_MOBILE_MONEY_CALLING_CODES.get(
+                    (fiat_currency or '').upper(), [])
+                number = str(account_number or '')
+                if not number.startswith('+') or (
+                        codes and not any(
+                            number[1:].startswith(c) for c in codes)):
+                    return Response({'error': 'Mobile money number country does not match the payout currency'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             amount = Decimal(str(amount_val))
@@ -195,8 +226,13 @@ class WithdrawView(APIView):
                     user_id=account.id,
                     asset=asset.upper(),
                     amount=amount,
-                    address=address,
-                    network=network,
+                    address=address or None,
+                    network=network or None,
+                    payout_method=payout_method,
+                    fiat_currency=(fiat_currency or '').upper() or None,
+                    account_number=account_number or None,
+                    bank_code=bank_code or None,
+                    account_name=account_name or None,
                     status='pending',
                     idempotency_key=idempotency_key
                 )
@@ -205,7 +241,7 @@ class WithdrawView(APIView):
                 post_ledger_transaction(
                     reference_id=ledger_ref,
                     transaction_type='WITHDRAWAL_REQUEST',
-                    description=f'Withdrawal request to {address} on {network}',
+                    description=f'Withdrawal request via {payout_method} to {address or account_number}',
                     entries=[
                         {'user': account, 'account_type': 'spot', 'asset': asset, 'direction': 'debit', 'amount': amount},
                         {'user': None, 'account_type': 'system_withdrawals', 'asset': asset, 'direction': 'credit', 'amount': amount}
@@ -246,6 +282,11 @@ class WithdrawalsHistoryView(APIView):
                 'amount': str(w.amount),
                 'address': w.address,
                 'network': w.network,
+                'payout_method': w.payout_method,
+                'fiat_currency': w.fiat_currency,
+                'account_number': w.account_number,
+                'bank_code': w.bank_code,
+                'account_name': w.account_name,
                 'status': w.status,
                 'provider_txid': w.provider_txid,
                 'created_at': w.created_at.isoformat() if w.created_at else None,
