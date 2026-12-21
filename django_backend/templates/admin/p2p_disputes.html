@@ -66,13 +66,13 @@
               <td>
                 <div class="cell-user">
                   <span class="user-fullname">{{ ord.buyer.email|default:"None" }}</span>
-                  <span class="hash-monospace">UID: {{ ord.buyer.firebase_uid|slice:":10" }}...</span>
+                  <span class="hash-monospace">UID: {{ ord.buyer.legacy_uid|slice:":10" }}...</span>
                 </div>
               </td>
               <td>
                 <div class="cell-user">
                   <span class="user-fullname">{{ ord.seller.email|default:"None" }}</span>
-                  <span class="hash-monospace">UID: {{ ord.seller.firebase_uid|slice:":10" }}...</span>
+                  <span class="hash-monospace">UID: {{ ord.seller.legacy_uid|slice:":10" }}...</span>
                 </div>
               </td>
               <td>

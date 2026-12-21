@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import useAuthStore from '../store/useAuthStore';
-import { API_BASE_URL } from '../utils/api';
 
 const Register = () => {
   const [email, setEmail] = useState('');
@@ -22,17 +21,7 @@ const Register = () => {
     
     setLoading(true);
     try {
-      const userCredential = await register(email, password);
-      const token = await userCredential.user.getIdToken();
-      
-      // Sync with our backend
-      await fetch(`${API_BASE_URL}/api/auth/sync`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        }
-      });
+      await register(email, password);
       
       navigate('/');
     } catch (err) {

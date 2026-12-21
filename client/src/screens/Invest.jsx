@@ -165,7 +165,7 @@ const Invest = () => {
       const res = await fetch(`${API_BASE_URL}/api/invest/quantify/buy`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ firebaseUid: user.uid, planId: plan.id, amount: parseFloat(amount) })
+        body: JSON.stringify({ user_id: user.uid, planId: plan.id, amount: parseFloat(amount) })
       });
       const data = await res.json();
       if (res.ok) {

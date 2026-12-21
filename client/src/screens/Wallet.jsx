@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import useAuthStore from '../store/useAuthStore';
 import { QRCodeSVG } from 'qrcode.react';
-import { auth } from '../firebase';
 import { API_BASE_URL } from '../utils/api';
 
 const Wallet = () => {
@@ -64,12 +63,9 @@ const Wallet = () => {
   };
 
   const fetchWithdrawals = async () => {
-    if (!auth.currentUser) return;
+    if (!user) return;
     try {
-      const idToken = await auth.currentUser.getIdToken();
-      const res = await fetch(`${API_BASE_URL}/api/wallet/withdrawals`, {
-        headers: { 'Authorization': `Bearer ${idToken}` }
-      });
+      const res = await fetch(`${API_BASE_URL}/api/wallet/withdrawals`);
       if (res.ok) {
         const data = await res.json();
         if (data.withdrawals) setWithdrawals(data.withdrawals);
@@ -80,14 +76,11 @@ const Wallet = () => {
   };
 
   const fetchDepositAddress = async (asset, network) => {
-    if (!auth.currentUser) return;
+    if (!user) return;
     try {
-      const idToken = await auth.currentUser.getIdToken();
       // Extract the actual chain type if network has parentheses, e.g. "TRX (TRC20)" -> "TRX"
       const chainType = network.includes('(') ? network.split(' ')[0] : network;
-      const res = await fetch(`${API_BASE_URL}/api/wallet/deposit-address?coin=${asset}&network=${chainType}`, {
-        headers: { 'Authorization': `Bearer ${idToken}` }
-      });
+      const res = await fetch(`${API_BASE_URL}/api/wallet/deposit-address?coin=${asset}&network=${chainType}`);
       if (res.ok) {
         const data = await res.json();
         setRealDepositAddress(data.address);
@@ -315,16 +308,15 @@ const Wallet = () => {
 
   const handleWithdrawSubmit = async () => {
     if (!withdrawAmount || !withdrawAddress) return alert("Please fill in all fields");
-    if (!auth.currentUser) return alert("You must be logged in");
+    if (!user) return alert("You must be logged in");
 
     setIsSubmitting(true);
     try {
-      const idToken = await auth.currentUser.getIdToken();
       const idempotencyKey = crypto.randomUUID ? crypto.randomUUID() : `wd_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
       
       const res = await fetch(`${API_BASE_URL}/api/wallet/withdraw`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           user_id: user.uid || user.dbId,
           asset: withdrawAsset,

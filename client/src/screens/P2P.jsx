@@ -92,7 +92,7 @@ const P2P = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          firebaseUid: user.uid,
+          user_id: user.uid,
           adId: selectedAd.id,
           amount: amount,
           method: selectedAd.methods[0] || 'Bank Transfer'
@@ -123,7 +123,7 @@ const P2P = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          firebaseUid: user.uid,
+          user_id: user.uid,
           type: postType,
           asset,
           fiat,

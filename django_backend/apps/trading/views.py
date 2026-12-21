@@ -147,8 +147,8 @@ class TradeOrderView(APIView):
             logger.error(f"Order placement error: {e}")
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-    def get(self, request, firebase_uid=None):
-        uid = firebase_uid or request.query_params.get('userId')
+    def get(self, request, user_id=None):
+        uid = user_id or request.query_params.get('userId')
         account, error = require_own_account(request, uid)
         if error:
             return error
@@ -240,8 +240,8 @@ class FuturesOpenView(APIView):
 class FuturesPositionsView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account, error = require_own_account(request, firebase_uid)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
         if error:
             return error
 
@@ -415,8 +415,8 @@ class OptionsTradeView(APIView):
 class OptionsPositionsView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account, error = require_own_account(request, firebase_uid)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
         if error:
             return error
 
@@ -543,8 +543,8 @@ class P2POrderView(APIView):
         )
         return Response({'message': 'P2P Order initiated', 'orderId': order.id, 'status': 'pending'}, status=status.HTTP_200_OK)
 
-    def get(self, request, firebase_uid):
-        account, error = require_own_account(request, firebase_uid)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
         if error:
             return error
 
@@ -584,8 +584,8 @@ class CopyTradingMastersView(APIView):
 class CopyTradingAllocationsView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account, error = require_own_account(request, firebase_uid)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
         if error:
             return error
 
@@ -701,8 +701,8 @@ class EarnSubscribeView(APIView):
 class EarnSubscriptionsView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account, error = require_own_account(request, firebase_uid)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
         if error:
             return error
 
@@ -768,14 +768,14 @@ class InvestQuantifyBuyView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        firebase_uid = request.data.get('firebaseUid') or request.data.get('user_id') or request.data.get('userId')
+        user_id = request.data.get('user_id') or request.data.get('userId')
         plan_id = request.data.get('planId')
         amount_val = request.data.get('amount')
 
         if plan_id is None or amount_val is None:
             return Response({'error': 'Missing parameters'}, status=status.HTTP_400_BAD_REQUEST)
 
-        account, error = require_own_account(request, firebase_uid)
+        account, error = require_own_account(request, user_id)
         if error:
             return error
 
@@ -812,8 +812,8 @@ class InvestQuantifyBuyView(APIView):
 class InvestPledgesView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account, error = require_own_account(request, firebase_uid)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
         if error:
             return error
 
@@ -844,7 +844,7 @@ class InvestPledgeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get('user_id') or request.data.get('userId') or request.data.get('firebaseUid')
+        user_id = request.data.get('user_id') or request.data.get('userId')
         asset = (request.data.get('asset') or 'USDT').upper()
         amount_val = request.data.get('amount')
 
@@ -886,7 +886,7 @@ class InvestRedeemView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get('user_id') or request.data.get('userId') or request.data.get('firebaseUid')
+        user_id = request.data.get('user_id') or request.data.get('userId')
         stake_id = request.data.get('stake_id')
 
         if not stake_id:
@@ -938,8 +938,8 @@ class InvestRedeemView(APIView):
 class KYCStatusView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account, error = require_own_account(request, firebase_uid)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
         if error:
             return error
         return Response({'status': account.kyc_status}, status=status.HTTP_200_OK)
@@ -949,7 +949,7 @@ class KYCRequestView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get('user_id') or request.data.get('userId') or request.data.get('firebaseUid')
+        user_id = request.data.get('user_id') or request.data.get('userId')
         full_name = request.data.get('full_name') or request.data.get('fullName')
         dob = request.data.get('date_of_birth') or request.data.get('dob') or '2000-01-01'
         address = request.data.get('address', 'N/A')
@@ -977,8 +977,8 @@ class KYCRequestView(APIView):
 class VIPStatusView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account, error = require_own_account(request, firebase_uid)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
         if error:
             return error
         vip_level = account.vip_level

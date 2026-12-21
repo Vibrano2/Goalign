@@ -2,7 +2,7 @@
 
 CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY,
-    firebase_uid VARCHAR(255) UNIQUE,
+    legacy_uid VARCHAR(255) UNIQUE,
     email VARCHAR(255) UNIQUE NOT NULL,
     password_hash VARCHAR(255),
     display_name VARCHAR(255),
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS trades (
 );
 
 -- Indexes for fast querying
-CREATE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid);
+CREATE INDEX IF NOT EXISTS idx_users_legacy_uid ON users(legacy_uid);
 CREATE INDEX IF NOT EXISTS idx_balances_user_id ON balances(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);

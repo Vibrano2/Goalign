@@ -1,46 +1,103 @@
 import { create } from 'zustand';
-import { 
-  onAuthStateChanged, 
-  signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword, 
-  signOut as firebaseSignOut 
-} from 'firebase/auth';
-import { auth } from '../firebase.js';
 import { API_BASE_URL } from '../utils/api.js';
+import {
+  clearTokens,
+  getAccessToken,
+  getRefreshToken,
+  refreshAccessToken,
+  setTokens,
+} from '../utils/authTokens.js';
+
+// Normalize the backend account payload to the shape screens already
+// use (uid / dbId / displayName aliases alongside the raw fields).
+function normalizeUser(account) {
+  if (!account) return null;
+  return {
+    ...account,
+    uid: String(account.id),
+    dbId: account.id,
+    displayName:
+      account.display_name || account.email?.split('@')[0] || 'Trader',
+  };
+}
+
+async function authRequest(path, body, fallbackError) {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || data.detail || fallbackError);
+  }
+  return data;
+}
 
 const useAuthStore = create((set) => ({
   user: null,
   loading: true,
-  login: (email, password) => {
-    return signInWithEmailAndPassword(auth, email, password);
+  login: async (email, password) => {
+    const data = await authRequest(
+      '/api/auth/login',
+      { email, password },
+      'Failed to login'
+    );
+    setTokens(data);
+    set({ user: normalizeUser(data.user), loading: false });
+    return data;
   },
-  register: (email, password) => {
-    return createUserWithEmailAndPassword(auth, email, password);
+  register: async (email, password, displayName) => {
+    const data = await authRequest(
+      '/api/auth/register',
+      { email, password, display_name: displayName },
+      'Failed to create an account'
+    );
+    setTokens(data);
+    set({ user: normalizeUser(data.user), loading: false });
+    return data;
   },
-  logout: () => {
-    return firebaseSignOut(auth);
-  }
+  logout: async () => {
+    try {
+      const refresh = getRefreshToken();
+      if (refresh) {
+        // Logout needs a valid access token; mint one if it expired so
+        // the refresh token actually gets blacklisted server-side.
+        if (!getAccessToken()) await refreshAccessToken();
+        await fetch(`${API_BASE_URL}/api/auth/logout`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh: getRefreshToken() }),
+        });
+      }
+    } catch {
+      // Local sign-out proceeds regardless of network/server errors.
+    } finally {
+      clearTokens();
+      set({ user: null, loading: false });
+    }
+  },
 }));
 
-// Setup listener outside React and ensure backend user record exists
-onAuthStateChanged(auth, async (currentUser) => {
-  useAuthStore.setState({ user: currentUser, loading: false });
-  if (currentUser) {
-    try {
-      // Identity comes from the verified ID token (attached by the
-      // fetch interceptor in main.jsx); the backend ignores any
-      // client-supplied UID/email. Only a display name is sent.
-      await fetch(`${API_BASE_URL}/api/auth/sync`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          display_name: currentUser.displayName || currentUser.email?.split('@')[0] || 'Trader'
-        })
-      });
-    } catch (err) {
-      console.warn('Background auth sync warning:', err);
-    }
+// Restore the session on load: if a refresh token is stored, /api/auth/me
+// succeeds via the interceptor's refresh-and-retry flow in main.jsx.
+(async () => {
+  if (!getRefreshToken()) {
+    useAuthStore.setState({ user: null, loading: false });
+    return;
   }
-});
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/auth/me`);
+    if (res.ok) {
+      const account = await res.json();
+      useAuthStore.setState({ user: normalizeUser(account), loading: false });
+    } else {
+      clearTokens();
+      useAuthStore.setState({ user: null, loading: false });
+    }
+  } catch {
+    useAuthStore.setState({ user: null, loading: false });
+  }
+})();
 
 export default useAuthStore;

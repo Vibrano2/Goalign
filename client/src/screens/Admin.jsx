@@ -12,10 +12,10 @@ const Admin = () => {
   const [loading, setLoading] = useState(true);
   const [syncingDeposits, setSyncingDeposits] = useState(false);
   const [error, setError] = useState('');
-  
+
   // Funding modal state
   const [fundModal, setFundModal] = useState({ open: false, userId: null, asset: 'USDT', amount: '' });
-  
+
   // KYC review modal state
   const [kycModal, setKycModal] = useState({ open: false, user: null });
 
@@ -23,7 +23,7 @@ const Admin = () => {
     if (!user) return;
     try {
       const res = await fetch(`${API_BASE_URL}/api/admin/withdrawals`, {
-        headers: { 'x-user-uid': user.uid }
+        headers: { 'x-user-id': user.uid }
       });
       if (res.ok) {
         const data = await res.json();
@@ -43,9 +43,9 @@ const Admin = () => {
     const fetchAdminData = async () => {
       try {
         const res = await fetch(`${API_BASE_URL}/api/admin/users`, {
-          headers: { 'x-user-uid': user.uid }
+          headers: { 'x-user-id': user.uid }
         });
-        
+
         if (res.status === 403 || res.status === 401) {
           navigate('/');
           return;
@@ -77,7 +77,7 @@ const Admin = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-uid': user.uid
+          'x-user-id': user.uid
         },
         body: JSON.stringify({ providerTxid: txid.trim() || undefined, dispatchBybit: false })
       });
@@ -102,7 +102,7 @@ const Admin = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-uid': user.uid
+          'x-user-id': user.uid
         },
         body: JSON.stringify({ reason })
       });
@@ -125,7 +125,7 @@ const Admin = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-user-uid': user.uid
+          'x-user-id': user.uid
         },
         body: JSON.stringify({ coin: 'USDT' })
       });
@@ -145,9 +145,9 @@ const Admin = () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/admin/user/${internalId}/vip`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
-          'x-user-uid': user.uid 
+          'x-user-id': user.uid
         },
         body: JSON.stringify({ level: parseInt(newLevel) })
       });
@@ -165,9 +165,9 @@ const Admin = () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/admin/user/${internalId}/kyc`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
-          'x-user-uid': user.uid 
+          'x-user-id': user.uid
         },
         body: JSON.stringify({ status })
       });
@@ -189,13 +189,13 @@ const Admin = () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/admin/user/${fundModal.userId}/fund`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
-          'x-user-uid': user.uid 
+          'x-user-id': user.uid
         },
         body: JSON.stringify({ asset: fundModal.asset, amount: fundModal.amount })
       });
-      
+
       if (res.ok) {
         alert('Funds successfully added!');
         setFundModal({ open: false, userId: null, asset: 'USDT', amount: '' });
@@ -259,7 +259,7 @@ const Admin = () => {
             <div className="p-4 border-b border-blue-50 bg-blue-50/30 flex justify-between items-center">
               <h2 className="font-bold text-lg">Registered Users ({users.length})</h2>
             </div>
-            
+
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -285,7 +285,7 @@ const Admin = () => {
                       </td>
                       <td className="px-6 py-4">
                         <div className="text-sm font-medium">{u.email}</div>
-                        <div className="text-xs text-gray-400 font-mono">{u.firebase_uid.substring(0, 12)}...</div>
+                        <div className="text-xs text-gray-400 font-mono">#{u.id}</div>
                       </td>
                       <td className="px-6 py-4 text-sm text-gray-600">
                         {u.balances ? u.balances.map(b => (
@@ -293,7 +293,7 @@ const Admin = () => {
                         )) : 'No funds'}
                       </td>
                       <td className="px-6 py-4">
-                        <select 
+                        <select
                           className="bg-gray-50 border border-gray-300 text-sm rounded-lg focus:ring-accent focus:border-accent block w-full p-2"
                           value={u.vip_level}
                           onChange={(e) => handleUpdateVip(u.id, e.target.value)}
@@ -307,8 +307,8 @@ const Admin = () => {
                         {u.kyc_status === 'pending' ? (
                           <div className="flex flex-col items-center space-y-2">
                             <span className="text-orange-500 font-bold text-xs uppercase bg-orange-100 px-2 py-1 rounded">Pending</span>
-                            <button 
-                              onClick={() => setKycModal({ open: true, user: u })} 
+                            <button
+                              onClick={() => setKycModal({ open: true, user: u })}
                               className="bg-[#00B4D8] text-white px-3 py-1 rounded font-bold text-xs shadow hover:bg-opacity-90"
                             >
                               Review App
@@ -316,7 +316,7 @@ const Admin = () => {
                           </div>
                         ) : (
                           <span className={`font-bold text-xs uppercase px-2 py-1 rounded ${
-                            u.kyc_status === 'verified' ? 'text-green-600 bg-green-100' : 
+                            u.kyc_status === 'verified' ? 'text-green-600 bg-green-100' :
                             u.kyc_status === 'rejected' ? 'text-red-600 bg-red-100' : 'text-gray-600 bg-gray-100'
                           }`}>
                             {u.kyc_status || 'unverified'}
@@ -324,7 +324,7 @@ const Admin = () => {
                         )}
                       </td>
                       <td className="px-6 py-4 text-right space-y-2">
-                        <button 
+                        <button
                           onClick={() => setFundModal({ open: true, userId: u.id, asset: 'USDT', amount: '' })}
                           className="bg-[#00B4D8] text-white px-3 py-1.5 rounded-md text-sm font-bold shadow-sm hover:bg-opacity-90 transition w-full"
                         >
@@ -448,7 +448,7 @@ const Admin = () => {
             <div className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Asset</label>
-                <select 
+                <select
                   className="w-full border border-gray-300 rounded-md p-2"
                   value={fundModal.asset}
                   onChange={e => setFundModal({...fundModal, asset: e.target.value})}
@@ -460,8 +460,8 @@ const Admin = () => {
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Amount</label>
-                <input 
-                  type="number" 
+                <input
+                  type="number"
                   className="w-full border border-gray-300 rounded-md p-2 font-mono"
                   placeholder="1000"
                   value={fundModal.amount}
@@ -470,13 +470,13 @@ const Admin = () => {
               </div>
             </div>
             <div className="flex space-x-3 mt-6">
-              <button 
+              <button
                 onClick={() => setFundModal({ ...fundModal, open: false })}
                 className="flex-1 px-4 py-2 bg-gray-100 text-gray-700 rounded-md font-bold hover:bg-gray-200"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 onClick={handleFundUser}
                 className="flex-1 px-4 py-2 bg-[#00B4D8] text-white rounded-md font-bold hover:bg-opacity-90 shadow-lg"
               >
@@ -495,7 +495,7 @@ const Admin = () => {
               <h3 className="text-2xl font-bold text-primary">Review KYC Application</h3>
               <button onClick={() => setKycModal({ open: false, user: null })} className="text-gray-400 hover:text-gray-600 text-2xl font-bold">&times;</button>
             </div>
-            
+
             <div className="p-6 overflow-y-auto">
               {!kycModal.user.kyc_application ? (
                 <div className="text-orange-500 mb-4 bg-orange-50 p-4 rounded-lg">
@@ -520,9 +520,9 @@ const Admin = () => {
                       ID Document <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-xs ml-2 uppercase">{kycModal.user.kyc_application.id_type || 'ID'}</span>
                     </p>
                     <div className="border-2 border-dashed border-gray-200 rounded-xl overflow-hidden bg-gray-50 p-2 flex justify-center">
-                      <img 
-                        src={kycModal.user.kyc_application.id_document_base64} 
-                        alt="ID Document" 
+                      <img
+                        src={kycModal.user.kyc_application.id_document_base64}
+                        alt="ID Document"
                         className="max-h-[300px] object-contain rounded"
                       />
                     </div>
@@ -532,13 +532,13 @@ const Admin = () => {
             </div>
 
             <div className="p-6 border-t border-gray-100 flex space-x-4 sticky bottom-0 bg-white rounded-b-xl">
-              <button 
+              <button
                 onClick={() => handleUpdateKyc(kycModal.user.id, 'rejected')}
                 className="flex-1 px-4 py-3 bg-red-100 text-red-600 rounded-xl font-bold hover:bg-red-200 transition"
               >
                 Reject Application
               </button>
-              <button 
+              <button
                 onClick={() => handleUpdateKyc(kycModal.user.id, 'verified')}
                 className="flex-1 px-4 py-3 bg-green-500 text-white rounded-xl font-bold hover:bg-green-600 transition shadow-lg shadow-green-500/30"
               >

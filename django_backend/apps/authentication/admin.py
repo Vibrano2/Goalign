@@ -19,21 +19,16 @@ admin.site.register(User, CustomUserAdmin)
 
 @admin.register(GoalignProfile)
 class GoalignProfileAdmin(admin.ModelAdmin):
-    list_display = ('user', 'firebase_uid_short')
-    search_fields = ('user__username', 'user__email', 'firebase_uid')
-    readonly_fields = ('firebase_uid',)
-
-    def firebase_uid_short(self, obj):
-        val = obj.firebase_uid or '-'
-        return format_html('<span style="font-family: monospace; font-size: 11px; color: #475569;" title="{}">{}...</span>', val, val[:20])
-    firebase_uid_short.short_description = "Firebase UID"
+    list_display = ('user', 'account')
+    search_fields = ('user__username', 'user__email', 'account__email')
+    readonly_fields = ('account',)
 
 @admin.register(GoalignAccount)
 class GoalignAccountAdmin(admin.ModelAdmin):
     list_display = ('id_formatted', 'email_cell', 'display_name', 'vip_badge', 'role_badge', 'kyc_status_badge', 'quick_actions', 'created_at')
     list_filter = ('vip_level', 'is_admin', 'kyc_status', 'created_at')
-    search_fields = ('email', 'display_name', 'firebase_uid', 'web3_eth_address')
-    readonly_fields = ('firebase_uid', 'web3_eth_address', 'created_at', 'updated_at')
+    search_fields = ('email', 'display_name', 'legacy_uid', 'web3_eth_address')
+    readonly_fields = ('legacy_uid', 'web3_eth_address', 'created_at', 'updated_at')
     actions = [export_as_csv_action("Export Selected Accounts to CSV", filename_prefix="goalign_accounts")]
 
     def id_formatted(self, obj):

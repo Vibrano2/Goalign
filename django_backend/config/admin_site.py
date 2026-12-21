@@ -38,12 +38,18 @@ class GoalignSuperAdminSite(admin.AdminSite):
             return False
         if user.groups.filter(name__in=['ADMIN', 'SUPERADMIN']).exists():
             return True
-        profile = GoalignProfile.objects.filter(user=user).only('firebase_uid').first()
-        if not profile:
-            return False
-        return GoalignAccount.objects.filter(
-            firebase_uid=profile.firebase_uid, is_admin=True
-        ).exists()
+        profile = (
+            GoalignProfile.objects.select_related('account')
+            .filter(user=user)
+            .first()
+        )
+        if profile and profile.account_id:
+            return bool(profile.account.is_admin)
+        if user.email:
+            return GoalignAccount.objects.filter(
+                email=user.email, is_admin=True
+            ).exists()
+        return False
 
     def get_urls(self):
         urls = super().get_urls()
@@ -724,7 +730,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
 
         # Also find or sync Django User if exists
         from django.contrib.auth.models import User
-        auth_user = User.objects.filter(Q(email=account.email) | Q(username=f"firebase_{account.firebase_uid[:20]}")).first()
+        profile = GoalignProfile.objects.select_related('user').filter(account=account).first()
+        auth_user = profile.user if profile else User.objects.filter(email=account.email).first()
 
         if action == 'suspend':
             if auth_user:

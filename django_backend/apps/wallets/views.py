@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 def resolve_goalign_account(user_identifier):
-    """Resolve an account by internal ID or firebase_uid.
+    """Resolve an account by internal ID or legacy_uid.
 
     Internal/admin use only: request handlers must derive identity from
     the authenticated token via require_own_account(), never from a
@@ -27,13 +27,13 @@ def resolve_goalign_account(user_identifier):
         return None
     if str(user_identifier).isdigit():
         return GoalignAccount.objects.filter(id=int(user_identifier)).first()
-    return GoalignAccount.objects.filter(firebase_uid=str(user_identifier)).first()
+    return GoalignAccount.objects.filter(legacy_uid=str(user_identifier)).first()
 
 
 class BalancesView(APIView):
     """
     GET /api/wallet/balances/<user_id>
-    Returns all balances for a specific user (by internal ID or firebase_uid).
+    Returns all balances for a specific user (by internal ID or legacy_uid).
     """
     permission_classes = [IsAuthenticated]
 
@@ -300,7 +300,7 @@ class WalletTransferView(APIView):
             request,
             request.data.get('user_id')
             or request.data.get('userId')
-            or request.data.get('firebase_uid'),
+            or request.data.get('legacy_uid'),
         )
         if error:
             return error

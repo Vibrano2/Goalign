@@ -1,7 +1,7 @@
 """Resolve the caller's Goalign account from the authenticated request.
 
-Identity comes only from the verified Firebase token (see
-authentication.FirebaseTokenAuthentication). Client-supplied user IDs in
+Identity comes only from the verified JWT (SimpleJWT's
+JWTAuthentication, which sets request.user). Client-supplied user IDs in
 bodies, query strings, URLs, or headers are never trusted; at most they
 are checked for consistency with the authenticated account.
 """
@@ -17,17 +17,20 @@ def get_request_account(request):
     if not user or not user.is_authenticated:
         return None
 
-    auth_info = getattr(request, 'auth', None)
-    if isinstance(auth_info, dict) and auth_info.get('goalign_account_id'):
-        account = GoalignAccount.objects.filter(id=auth_info['goalign_account_id']).first()
-        if account:
-            return account
-
     profile = (
-        GoalignProfile.objects.filter(user=user).only('firebase_uid').first()
+        GoalignProfile.objects.select_related('account')
+        .filter(user=user)
+        .first()
     )
-    if profile:
-        return GoalignAccount.objects.filter(firebase_uid=profile.firebase_uid).first()
+    if profile and profile.account_id:
+        return profile.account
+
+    # Fallback for accounts provisioned before the profile link existed
+    # (or Django users created directly in admin): match on the exact
+    # email of the authenticated Django user. Registration rejects
+    # duplicate emails, so this cannot be claimed by a new signup.
+    if user.email:
+        return GoalignAccount.objects.filter(email=user.email).first()
     return None
 
 
@@ -35,7 +38,10 @@ def account_matches_identifier(account, identifier):
     """True if a client-supplied identifier refers to this account."""
     if identifier is None or identifier == '':
         return True
-    return str(identifier) in (str(account.id), str(account.firebase_uid))
+    identifiers = {str(account.id)}
+    if account.legacy_uid:
+        identifiers.add(str(account.legacy_uid))
+    return str(identifier) in identifiers
 
 
 def require_own_account(request, identifier=None):

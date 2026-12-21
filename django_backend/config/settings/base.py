@@ -1,4 +1,5 @@
 import os
+from datetime import timedelta
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -25,6 +26,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'django.contrib.postgres',
     'rest_framework',
+    'rest_framework_simplejwt.token_blacklist',
     'corsheaders',
     
     # Local Apps
@@ -87,10 +89,25 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 TEST_RUNNER = 'config.test_runner.PostgresFinancialTestRunner'
 
 REST_FRAMEWORK = {
+    # API auth is JWT only. Django admin keeps using session auth via
+    # middleware, independent of DRF authentication classes.
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'apps.authentication.authentication.FirebaseTokenAuthentication',
+        'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
-    )
+    ),
+    'DEFAULT_THROTTLE_RATES': {
+        # Per-IP limit for credential endpoints (register/login/refresh).
+        'auth': '10/min',
+    },
+}
+
+# JWTs are signed with SECRET_KEY; no external auth provider or keys.
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': True,
+    'UPDATE_LAST_LOGIN': True,
 }

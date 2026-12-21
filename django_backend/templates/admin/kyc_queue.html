@@ -55,7 +55,7 @@
               <td>
                 <div class="cell-user">
                   <span class="user-fullname">{{ app.user.email }}</span>
-                  <span class="hash-monospace">UID: {{ app.user.firebase_uid|slice:":12" }}...</span>
+                  <span class="hash-monospace">UID: {{ app.user.legacy_uid|slice:":12" }}...</span>
                 </div>
               </td>
               <td><span style="font-weight: 600; color: var(--text-main);">{{ app.full_name }}</span></td>

@@ -52,7 +52,7 @@ const VIP = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          firebaseUid: user.uid,
+          user_id: user.uid,
           targetLevel: selectedTier,
           safePassword
         })

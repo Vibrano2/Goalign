@@ -1,19 +1,46 @@
+"""Django-native JWT auth endpoints.
+
+Register/login issue SimpleJWT access + refresh tokens; the access token
+authenticates API requests (JWTAuthentication), refresh tokens rotate on
+use and are blacklisted on rotation/logout. Identity for every private
+endpoint is derived from the token's Django user via identity.py.
+"""
+import hashlib
 import logging
 
+from django.contrib.auth import authenticate
+from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
 from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenRefreshView
 
 from apps.authentication.identity import get_request_account
+from apps.authentication.models import GoalignAccount, GoalignProfile
+from apps.authentication.services import ensure_starter_balances
 
 logger = logging.getLogger(__name__)
+
+
+class AuthRateThrottle(AnonRateThrottle):
+    """Credential endpoints are ours now: throttle per IP (scope 'auth',
+    rate configured in REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'])."""
+
+    scope = 'auth'
 
 
 def _account_payload(account):
     return {
         'id': account.id,
-        'firebase_uid': account.firebase_uid,
+        'legacy_uid': account.legacy_uid,
         'email': account.email,
         'display_name': account.display_name,
         'vip_level': account.vip_level,
@@ -24,36 +51,210 @@ def _account_payload(account):
     }
 
 
-class SyncUserView(APIView):
-    """
-    POST /api/auth/sync
+def _token_payload(user, account):
+    refresh = RefreshToken.for_user(user)
+    return {
+        'access': str(refresh.access_token),
+        'refresh': str(refresh),
+        'user': _account_payload(account),
+    }
 
-    Returns the account for the verified Firebase token. Authentication
-    (FirebaseTokenAuthentication) provisions the account keyed by the
-    token's UID; identity fields in the request body are ignored, so a
-    caller can never sync, rebind, or take over another account.
+
+def _normalize_email(value):
+    return str(value or '').strip().lower()
+
+
+def _username_for_email(email):
+    # Django usernames cap at 150 chars; emails can be longer.
+    if len(email) <= 150:
+        return email
+    return 'u_' + hashlib.sha256(email.encode('utf-8')).hexdigest()[:24]
+
+
+def _ensure_account(user):
+    """Return the GoalignAccount for a Django user, provisioning the
+    account + profile link if missing (e.g. admin-created users)."""
+    account = None
+    profile = GoalignProfile.objects.select_related('account').filter(user=user).first()
+    if profile and profile.account_id:
+        account = profile.account
+    if account is None and user.email:
+        account = GoalignAccount.objects.filter(email=user.email).first()
+    if account is None:
+        account = GoalignAccount.objects.create(
+            email=user.email,
+            display_name=user.email.split('@')[0] if user.email else user.username,
+            vip_level=0,
+            kyc_status='unverified',
+        )
+        ensure_starter_balances(account.id)
+    if profile is None:
+        GoalignProfile.objects.create(user=user, account=account)
+    elif not profile.account_id:
+        profile.account = account
+        profile.save(update_fields=['account'])
+    return account
+
+
+class RegisterView(APIView):
+    """POST /api/auth/register {email, password, display_name?}
+
+    Creates the Django user, GoalignAccount, and profile link atomically
+    and returns access + refresh tokens with the account payload.
     """
+
+    permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        email = _normalize_email(request.data.get('email'))
+        password = request.data.get('password') or ''
+        display_name = (
+            request.data.get('display_name') or request.data.get('displayName') or ''
+        )
+        display_name = str(display_name).strip()[:255] or email.split('@')[0]
+
+        try:
+            validate_email(email)
+        except ValidationError:
+            return Response(
+                {'error': 'Enter a valid email address.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not isinstance(password, str) or not password:
+            return Response(
+                {'error': 'Password is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        candidate = User(username=_username_for_email(email), email=email)
+        try:
+            validate_password(password, user=candidate)
+        except ValidationError as exc:
+            return Response(
+                {'error': ' '.join(exc.messages)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if (
+            User.objects.filter(email__iexact=email).exists()
+            or GoalignAccount.objects.filter(email__iexact=email).exists()
+        ):
+            return Response(
+                {'error': 'An account with this email already exists.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    username=_username_for_email(email),
+                    email=email,
+                    password=password,
+                )
+                account = GoalignAccount.objects.create(
+                    email=email,
+                    display_name=display_name,
+                    vip_level=0,
+                    kyc_status='unverified',
+                )
+                GoalignProfile.objects.create(user=user, account=account)
+                ensure_starter_balances(account.id)
+        except IntegrityError:
+            return Response(
+                {'error': 'An account with this email already exists.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(_token_payload(user, account), status=status.HTTP_201_CREATED)
+
+
+class LoginView(APIView):
+    """POST /api/auth/login {email, password}
+
+    Generic error on any failure so the endpoint does not reveal whether
+    an email is registered.
+    """
+
+    permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        email = _normalize_email(request.data.get('email'))
+        password = request.data.get('password') or ''
+        generic = Response(
+            {'error': 'Invalid email or password.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+        if not email or not isinstance(password, str) or not password:
+            return generic
+
+        user_record = User.objects.filter(email__iexact=email).first()
+        if user_record is None:
+            # Run a password hash anyway to keep timing uniform.
+            User().set_password(password)
+            return generic
+        user = authenticate(
+            request, username=user_record.username, password=password
+        )
+        if user is None or not user.is_active:
+            return generic
+
+        with transaction.atomic():
+            account = _ensure_account(user)
+        return Response(_token_payload(user, account), status=status.HTTP_200_OK)
+
+
+class RefreshView(TokenRefreshView):
+    """POST /api/auth/refresh {refresh} -> {access, refresh}
+
+    Rotation + blacklist-after-rotation are enabled in SIMPLE_JWT
+    settings, so each refresh token is single-use.
+    """
+
+    throttle_classes = [AuthRateThrottle]
+
+
+class LogoutView(APIView):
+    """POST /api/auth/logout {refresh} — blacklists the refresh token."""
 
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        account = get_request_account(request)
-        if account is None:
+        refresh = request.data.get('refresh')
+        if not refresh:
             return Response(
-                {'error': 'Authentication required.'},
-                status=status.HTTP_401_UNAUTHORIZED,
+                {'error': 'Refresh token is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
             )
+        try:
+            token = RefreshToken(refresh)
+        except TokenError:
+            return Response(
+                {'error': 'Invalid or expired refresh token.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if str(token.get('user_id')) != str(request.user.pk):
+            return Response(
+                {'error': 'Refresh token does not belong to this user.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        token.blacklist()
+        return Response({'success': True}, status=status.HTTP_200_OK)
 
-        # The only client-supplied field we accept is a display name for
-        # the caller's own account, and only to fill it in when empty.
-        display_name = request.data.get('displayName') or request.data.get('display_name')
-        if display_name and not account.display_name:
-            account.display_name = str(display_name)[:255]
-            account.save(update_fields=['display_name', 'updated_at'])
 
+class SyncUserView(APIView):
+    """POST /api/auth/sync — removed with the move to JWT auth.
+
+    Kept as a 410 so stale clients fail loudly instead of silently.
+    """
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
         return Response(
-            {'success': True, 'user': _account_payload(account)},
-            status=status.HTTP_200_OK,
+            {'error': 'This endpoint has been removed. Use /api/auth/login or /api/auth/register.'},
+            status=status.HTTP_410_GONE,
         )
 
 
