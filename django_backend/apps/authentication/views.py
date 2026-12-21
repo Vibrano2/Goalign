@@ -5,7 +5,6 @@ authenticates API requests (JWTAuthentication), refresh tokens rotate on
 use and are blacklisted on rotation/logout. Identity for every private
 endpoint is derived from the token's Django user via identity.py.
 """
-import hashlib
 import logging
 
 from django.contrib.auth import authenticate
@@ -25,8 +24,13 @@ from rest_framework_simplejwt.views import TokenRefreshView
 
 from apps.authentication.identity import get_request_account
 from apps.authentication.permissions import is_effective_admin
-from apps.authentication.models import GoalignAccount, GoalignProfile
+from apps.authentication.models import (
+    AccountSecurity, GoalignAccount, GoalignProfile,
+)
 from apps.authentication.services import ensure_starter_balances
+from apps.authentication.verification import (
+    check_totp, get_security, username_for_email as _username_for_email,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,11 +69,6 @@ def _normalize_email(value):
     return str(value or '').strip().lower()
 
 
-def _username_for_email(email):
-    # Django usernames cap at 150 chars; emails can be longer.
-    if len(email) <= 150:
-        return email
-    return 'u_' + hashlib.sha256(email.encode('utf-8')).hexdigest()[:24]
 
 
 def _ensure_account(user):
@@ -171,7 +170,7 @@ class RegisterView(APIView):
 
 
 class LoginView(APIView):
-    """POST /api/auth/login {email, password}
+    """POST /api/auth/login {email, password, totp_code?}
 
     Generic error on any failure so the endpoint does not reveal whether
     an email is registered.
@@ -203,6 +202,31 @@ class LoginView(APIView):
 
         with transaction.atomic():
             account = _ensure_account(user)
+
+        # 2FA gate (audit H1): a correct password alone never issues
+        # tokens for a TOTP-enabled account. The client re-submits
+        # email+password+totp_code; no intermediate token is issued,
+        # so there is nothing extra to steal or replay. Revealing
+        # totp_required here is safe: the password already checked out.
+        sec = get_security(account)
+        if sec and sec.totp_enabled:
+            totp_code = (request.data.get('totp_code')
+                         or request.data.get('totpCode'))
+            if not totp_code:
+                return Response(
+                    {'error': 'Enter the 6-digit code from your '
+                              'authenticator app.',
+                     'code': 'totp_required', 'totp_required': True},
+                    status=status.HTTP_401_UNAUTHORIZED)
+            with transaction.atomic():
+                locked = (AccountSecurity.objects.select_for_update()
+                          .get(account=account))
+                ok = check_totp(locked, totp_code)
+            if not ok:
+                return Response(
+                    {'error': 'Invalid authenticator code.',
+                     'code': 'totp_invalid', 'totp_required': True},
+                    status=status.HTTP_401_UNAUTHORIZED)
         return Response(_token_payload(user, account), status=status.HTTP_200_OK)
 
 

@@ -43,7 +43,9 @@ import sys
 os.environ['ALLOWED_HOSTS'] = 'goalign.com'
 os.environ['DB_NAME'] = 'testdb'
 os.environ['ENABLE_MOCK_FINANCE'] = 'false'
-os.environ['SECRET_KEY'] = 'test'
+os.environ['SECRET_KEY'] = 'x' * 48
+os.environ['EMAIL_HOST'] = 'smtp.example.com'
+os.environ['DEFAULT_FROM_EMAIL'] = 'noreply@example.com'
 os.environ['CORS_ALLOWED_ORIGINS'] = 'https://goalign.com'
 
 try:
@@ -62,7 +64,9 @@ import sys
 os.environ['ALLOWED_HOSTS'] = 'goalign.com'
 os.environ['DB_NAME'] = 'testdb'
 os.environ['ENABLE_MOCK_FINANCE'] = 'true'
-os.environ['SECRET_KEY'] = 'test'
+os.environ['SECRET_KEY'] = 'x' * 48
+os.environ['EMAIL_HOST'] = 'smtp.example.com'
+os.environ['DEFAULT_FROM_EMAIL'] = 'noreply@example.com'
 os.environ['CORS_ALLOWED_ORIGINS'] = 'https://goalign.com'
 
 try:
@@ -83,7 +87,9 @@ os.environ['ALLOWED_HOSTS'] = 'goalign.com'
 os.environ['DB_NAME'] = ''
 os.environ['PGDATABASE'] = ''
 os.environ['ENABLE_MOCK_FINANCE'] = 'false'
-os.environ['SECRET_KEY'] = 'test'
+os.environ['SECRET_KEY'] = 'x' * 48
+os.environ['EMAIL_HOST'] = 'smtp.example.com'
+os.environ['DEFAULT_FROM_EMAIL'] = 'noreply@example.com'
 os.environ['CORS_ALLOWED_ORIGINS'] = 'https://goalign.com'
 
 try:
@@ -95,3 +101,74 @@ except SystemExit:
         result = subprocess.run([sys.executable, '-c', script_fail_db], capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(__file__)))
         self.assertIn("EXIT", result.stdout)
         self.assertIn("FATAL", result.stdout)
+
+
+class SchemaVsModelsTests(TestCase):
+    """H9: every model field column exists in the test DB, which is
+    built by migrate + sql/schema.sql+01+02+08+09 (test runner) --
+    the same SQL a fresh cPanel install applies."""
+
+    def test_all_model_columns_exist(self):
+        from django.apps import apps
+        from django.db import connection
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT table_name, column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public'")
+            columns = {}
+            for table, column in cursor.fetchall():
+                columns.setdefault(table, set()).add(column)
+        missing = []
+        for model in apps.get_models():
+            table = model._meta.db_table
+            if table not in columns:
+                missing.append(f'{table} (whole table)')
+                continue
+            for field in model._meta.fields:
+                if field.column not in columns[table]:
+                    missing.append(f'{table}.{field.column}')
+        self.assertEqual(missing, [])
+
+
+class ProductionRejectionTests(TestCase):
+    """H10/H11: example SECRET_KEY and missing email fail closed."""
+
+    def _import_production(self, extra_env):
+        import subprocess
+        env_lines = "\n".join(
+            f"os.environ[{k!r}] = {v!r}" for k, v in extra_env.items())
+        script = f"""
+import os
+os.environ['ALLOWED_HOSTS'] = 'goalign.com'
+os.environ['DB_NAME'] = 'testdb'
+os.environ['ENABLE_MOCK_FINANCE'] = 'false'
+os.environ['CORS_ALLOWED_ORIGINS'] = 'https://goalign.com'
+{env_lines}
+try:
+    import config.settings.production
+    print("SUCCESS")
+except SystemExit:
+    print("EXIT")
+"""
+        result = subprocess.run(
+            [sys.executable, '-c', script], capture_output=True, text=True,
+            cwd=os.path.dirname(os.path.dirname(__file__)))
+        return result.stdout
+
+    def test_example_secret_rejected(self):
+        out = self._import_production({
+            'SECRET_KEY': 'django-insecure-goaling-prod-2026-key',
+            'EMAIL_HOST': 'smtp.example.com',
+            'DEFAULT_FROM_EMAIL': 'noreply@example.com',
+        })
+        self.assertIn('EXIT', out)
+        self.assertIn('SECRET_KEY', out)
+
+    def test_missing_email_rejected(self):
+        out = self._import_production({
+            'SECRET_KEY': 'y' * 48,
+            'EMAIL_HOST': '',
+            'DEFAULT_FROM_EMAIL': '',
+        })
+        self.assertIn('EXIT', out)
+        self.assertIn('EMAIL_HOST', out)

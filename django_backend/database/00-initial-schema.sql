@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS users (
     vip_level INT DEFAULT 0,
     is_admin BOOLEAN DEFAULT false,
     kyc_status VARCHAR(20) DEFAULT 'unverified',
+    web3_eth_address VARCHAR(255),
+    web3_sol_address VARCHAR(255),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -35,6 +37,7 @@ CREATE TABLE IF NOT EXISTS orders (
     amount DECIMAL(30, 8) NOT NULL,
     filled DECIMAL(30, 8) DEFAULT 0.00000000,
     status VARCHAR(20) DEFAULT 'open', -- 'open', 'closed', 'canceled'
+    client_order_id VARCHAR(255), -- idempotency key (Order.client_order_id)
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -57,6 +60,7 @@ CREATE INDEX IF NOT EXISTS idx_users_legacy_uid ON users(legacy_uid);
 CREATE INDEX IF NOT EXISTS idx_balances_user_id ON balances(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_client_order_id ON orders(user_id, client_order_id);
 
 CREATE TABLE IF NOT EXISTS positions (
     id SERIAL PRIMARY KEY,
@@ -83,6 +87,9 @@ CREATE TABLE IF NOT EXISTS stakes (
     amount DECIMAL(30, 8) NOT NULL,
     apy DECIMAL(10, 4) NOT NULL,
     status VARCHAR(20) DEFAULT 'active', -- 'active', 'redeemed'
+    product_type VARCHAR(30) NOT NULL DEFAULT '', -- 'earn' | 'invest_pledge' | 'invest_quantify' ('' = legacy)
+    plan_id INT,
+    maturity_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     redeemed_at TIMESTAMP WITH TIME ZONE
 );
@@ -119,6 +126,7 @@ CREATE TABLE IF NOT EXISTS p2p_orders (
     price DECIMAL(30, 8) NOT NULL,
     status VARCHAR(20) DEFAULT 'pending', -- 'pending', 'paid', 'completed', 'cancelled'
     payment_method VARCHAR(50) NOT NULL,
+    escrow_locked BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );

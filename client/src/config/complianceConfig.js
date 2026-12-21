@@ -60,41 +60,9 @@ export const COMPLIANCE_CONFIG = {
     ]
   },
 
-  // Platform Announcements / News Feed (Replacing simulated fake live trades)
-  platformAnnouncements: [
-    {
-      id: 'ann-1',
-      title: 'Platform Risk Disclosures & Yield Transparency Update',
-      category: 'Compliance',
-      timestamp: '2026-10-21 08:30 UTC',
-      summary: 'Enhanced product risk sheets and fee schedules deployed across all earn strategies.',
-      source: 'Goalign Compliance Desk'
-    },
-    {
-      id: 'ann-2',
-      title: 'Mainnet Custody Infrastructure Audit Completed',
-      category: 'Security',
-      timestamp: '2026-10-20 14:15 UTC',
-      summary: 'Multi-party computation (MPC) key-management and cold storage audit passed with zero critical findings.',
-      source: 'Security Engineering'
-    },
-    {
-      id: 'ann-3',
-      title: 'Scheduled System Maintenance Window',
-      category: 'Operations',
-      timestamp: '2026-10-19 11:00 UTC',
-      summary: 'Completed database failover drills and network latency optimizations across US-East nodes.',
-      source: 'Infrastructure Team'
-    },
-    {
-      id: 'ann-4',
-      title: 'Updated Anti-Money Laundering (AML) Guidelines',
-      category: 'Regulatory',
-      timestamp: '2026-10-18 09:00 UTC',
-      summary: 'Annual AML/CFT policy refresh aligned with latest FATF Travel Rule requirements.',
-      source: 'Legal Department'
-    }
-  ],
+  // No platform announcements: do not publish audit/compliance
+  // claims here unless they are real and legal-approved (audit M9).
+  platformAnnouncements: [],
 
   // Yield Strategies Config (Audit-ready, clearly marked placeholder ranges with full risk breakdowns)
   yieldStrategies: [

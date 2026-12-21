@@ -12,6 +12,14 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from apps.authentication.identity import require_own_account
 from apps.authentication.permissions import IsGoalignAdmin
 from apps.authentication.services import mock_finance_enabled
+from apps.authentication.verification import step_up_error
+from apps.payments.validation import parse_amount
+from apps.wallets.services import complete_withdrawal, reject_withdrawal
+from .products import (
+    COPY_MASTERS, EARN_PLANS, EARN_TERMS,
+    PLEDGE_RATES, QUANTIFY_PLANS, SPOT_PAIRS, accrued_yield,
+    capped_apy, mock_finance_gate, paper_price,
+)
 from django.db import transaction
 from django.db.models import F, Q
 
@@ -23,7 +31,6 @@ from apps.audit.models import AuditLog
 from apps.audit.services import (
     ADMIN_FUND_USER, ADMIN_VIP_CHANGE, KYC_APPLICATION_VIEWED,
     kyc_action_name, record_admin_action, sanitize_metadata,
-    withdrawal_action_name,
 )
 from .models import (
     Order, Trade, Position, OptionPosition,
@@ -35,15 +42,21 @@ logger = logging.getLogger(__name__)
 VIP_TAKER_FEES = [Decimal('0.0010'), Decimal('0.0009'), Decimal('0.0008'), Decimal('0.0006'), Decimal('0.0004'), Decimal('0.0002')]
 
 def get_live_price(symbol):
-    """Fallback prices for paper trading and valuation"""
-    prices = {
-        'BTCUSDT': Decimal('68500.00'),
-        'ETHUSDT': Decimal('3650.00'),
-        'SOLUSDT': Decimal('180.00'),
-        'DOGEUSDT': Decimal('0.16'),
-        'XRPUSDT': Decimal('0.58'),
-    }
-    return prices.get(symbol.upper(), Decimal('100.00'))
+    """Paper price for a listed pair, or None if the symbol is not
+    listed. There is deliberately no default price: settling an
+    invented symbol at a hardcoded price minted withdrawable balance
+    (audit C2). Callers must reject unknown symbols."""
+    return paper_price(symbol)
+
+
+def _admin_step_up(request):
+    """TOTP step-up for sensitive React-admin actions (audit H7):
+    required when the admin account has 2FA enabled. Group-only
+    admins without a Goalign account have no TOTP enrolled."""
+    admin_account, _ = require_own_account(request)
+    if admin_account is not None:
+        return step_up_error(request, admin_account)
+    return None
 
 
 # ==============================================================================
@@ -53,32 +66,48 @@ class TradeOrderView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        # Spot settlement is simulated (hardcoded paper prices, no
+        # matching engine/reserves): mock/paper mode only. In
+        # production this fails closed instead of settling invented
+        # or stale-priced trades into withdrawable balance (C2).
+        gate = mock_finance_gate('Spot trading')
+        if gate:
+            return gate
         user_id = request.data.get('user_id') or request.data.get('userId')
-        symbol = request.data.get('symbol', '').upper()
-        side = request.data.get('side', '').lower()
-        order_type = request.data.get('type', 'market').lower()
+        symbol = str(request.data.get('symbol') or '').strip().upper()
+        side = str(request.data.get('side') or '').strip().lower()
+        order_type = str(request.data.get('type') or 'market').strip().lower()
         price_val = request.data.get('price')
         amount_val = request.data.get('amount')
         idempotency_key = request.data.get('idempotencyKey') or str(uuid.uuid4())
 
-        if not symbol or not side or not amount_val:
+        if symbol not in SPOT_PAIRS:
+            return Response(
+                {'error': f'Unknown or unlisted symbol: {symbol or "(missing)"}. '
+                          f'Listed pairs: {", ".join(sorted(SPOT_PAIRS))}.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        if side not in ('buy', 'sell'):
+            return Response({'error': 'Side must be buy or sell'}, status=status.HTTP_400_BAD_REQUEST)
+        if order_type not in ('market', 'limit'):
+            return Response({'error': 'Order type must be market or limit'}, status=status.HTTP_400_BAD_REQUEST)
+        if amount_val is None:
             return Response({'error': 'Missing required order parameters'}, status=status.HTTP_400_BAD_REQUEST)
 
         account, error = require_own_account(request, user_id)
         if error:
             return error
 
-        quote_asset = 'USDT' if symbol.endswith('USDT') else 'USD'
-        base_asset = symbol.replace(quote_asset, '')
-
-        market_price = get_live_price(symbol)
+        base_asset, quote_asset, market_price = SPOT_PAIRS[symbol]
         try:
-            order_price = Decimal(str(price_val)) if (order_type == 'limit' and price_val) else market_price
-            order_amount = Decimal(str(amount_val))
-            if order_amount <= 0 or order_price <= 0:
-                raise ValueError()
-        except Exception:
-            return Response({'error': 'Invalid order amount or price'}, status=status.HTTP_400_BAD_REQUEST)
+            order_amount = parse_amount(amount_val)
+            if order_type == 'limit':
+                if price_val is None:
+                    return Response({'error': 'Limit orders require a price'}, status=status.HTTP_400_BAD_REQUEST)
+                order_price = parse_amount(price_val, field='price')
+            else:
+                order_price = market_price
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         # Asset to lock
         asset_to_lock = quote_asset if side == 'buy' else base_asset
@@ -88,6 +117,19 @@ class TradeOrderView(APIView):
 
         try:
             with transaction.atomic():
+                # Idempotent replay: same client_order_id returns the
+                # original order instead of locking funds twice.
+                existing = Order.objects.filter(
+                    user_id=account.id,
+                    client_order_id=idempotency_key).first()
+                if existing is not None:
+                    return Response({
+                        'message': 'Order already placed (idempotent).',
+                        'orderId': existing.id,
+                        'status': existing.status,
+                        'alreadyProcessed': True,
+                    }, status=status.HTTP_200_OK)
+
                 # 1. Check & Lock funds
                 lock_funds(account, asset_to_lock, lock_amount, account_type='spot')
 
@@ -105,7 +147,7 @@ class TradeOrderView(APIView):
                     client_order_id=idempotency_key
                 )
 
-                # 3. If Market Order -> Settle immediately
+                # 3. If Market Order -> Settle immediately (paper)
                 if order_type == 'market':
                     receive_asset = base_asset if side == 'buy' else quote_asset
                     receive_amount = order_amount if side == 'buy' else (order_amount * order_price)
@@ -177,6 +219,58 @@ class TradeOrderView(APIView):
         return Response({'orders': data}, status=status.HTTP_200_OK)
 
 
+class TradeOrderCancelView(APIView):
+    """POST /api/trade/order/<id>/cancel -- cancel an open limit order
+    and unlock its funds. Available even when mock finance is off so
+    locked principal is never trapped (audit M3)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, order_id):
+        account, error = require_own_account(
+            request, request.data.get('user_id') or request.data.get('userId'))
+        if error:
+            return error
+        try:
+            with transaction.atomic():
+                order = (
+                    Order.objects.select_for_update()
+                    .filter(id=order_id, user_id=account.id).first())
+                if order is None:
+                    return Response({'error': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
+                if order.status != 'open' or order.type != 'limit':
+                    return Response(
+                        {'error': f'Order is {order.status} and cannot be cancelled.'},
+                        status=status.HTTP_409_CONFLICT)
+                pair = SPOT_PAIRS.get(order.symbol)
+                if pair is None:
+                    return Response(
+                        {'error': 'Order symbol is no longer listed; '
+                                  'contact support to release funds.'},
+                        status=status.HTTP_409_CONFLICT)
+                base_asset, quote_asset, _ = pair
+                if order.side == 'buy':
+                    unlock_asset = quote_asset
+                    unlock_amount = (order.amount - order.filled) * order.price
+                else:
+                    unlock_asset = base_asset
+                    unlock_amount = order.amount - order.filled
+                if unlock_amount > 0:
+                    unlock_funds(account, unlock_asset, unlock_amount,
+                                 account_type='spot')
+                order.status = 'canceled'
+                order.save(update_fields=['status', 'updated_at'])
+            return Response({
+                'message': 'Order cancelled and funds unlocked.',
+                'orderId': order.id,
+                'status': 'canceled',
+            }, status=status.HTTP_200_OK)
+        except InsufficientFunds:
+            return Response(
+                {'error': 'Locked balance is inconsistent; contact support.'},
+                status=status.HTTP_409_CONFLICT)
+
+
 # ==============================================================================
 # FUTURES TRADING VIEWS
 # ==============================================================================
@@ -184,13 +278,19 @@ class FuturesOpenView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        gate = mock_finance_gate('Futures trading')
+        if gate:
+            return gate
         user_id = request.data.get('user_id') or request.data.get('userId')
-        symbol = request.data.get('symbol', '').upper()
-        side = request.data.get('side', '').lower()
-        leverage = int(request.data.get('leverage', 10))
+        symbol = str(request.data.get('symbol') or '').strip().upper()
+        side = str(request.data.get('side') or '').strip().lower()
         margin_val = request.data.get('margin')
 
-        if not symbol or not side or not margin_val:
+        if symbol not in SPOT_PAIRS:
+            return Response({'error': f'Unknown or unlisted symbol: {symbol or "(missing)"}'}, status=status.HTTP_400_BAD_REQUEST)
+        if side not in ('long', 'short'):
+            return Response({'error': 'Side must be long or short'}, status=status.HTTP_400_BAD_REQUEST)
+        if margin_val is None:
             return Response({'error': 'Missing required parameters'}, status=status.HTTP_400_BAD_REQUEST)
 
         account, error = require_own_account(request, user_id)
@@ -198,14 +298,15 @@ class FuturesOpenView(APIView):
             return error
 
         try:
-            margin = Decimal(str(margin_val))
-            if margin <= 0 or leverage < 1 or leverage > 125:
-                raise ValueError()
-        except Exception:
-            return Response({'error': 'Invalid margin or leverage'}, status=status.HTTP_400_BAD_REQUEST)
+            leverage = int(request.data.get('leverage', 10))
+            margin = parse_amount(margin_val, field='margin')
+            if leverage < 1 or leverage > 125:
+                raise ValueError('Invalid leverage')
+        except (ValueError, TypeError) as exc:
+            return Response({'error': str(exc) or 'Invalid margin or leverage'}, status=status.HTTP_400_BAD_REQUEST)
 
-        quote_asset = 'USDT' if symbol.endswith('USDT') else 'USD'
-        entry_price = get_live_price(symbol)
+        quote_asset = SPOT_PAIRS[symbol][1]
+        entry_price = SPOT_PAIRS[symbol][2]
         size = margin * leverage
 
         margin_ratio = Decimal('1') / Decimal(str(leverage))
@@ -284,14 +385,21 @@ class FuturesCloseView(APIView):
         try:
             with transaction.atomic():
                 pos = Position.objects.select_for_update().get(id=pos_id, user_id=account.id, status='open')
-                current_price = get_live_price(pos.symbol)
+                current_price = get_live_price(pos.symbol) or pos.entry_price
 
-                if pos.side == 'long':
-                    pnl = ((current_price - pos.entry_price) / pos.entry_price) * pos.size
+                # Simulated PnL settles only in mock/paper mode. In
+                # production closing returns the locked margin with
+                # no invented profit or loss (audit M3).
+                if mock_finance_enabled():
+                    if pos.side == 'long':
+                        pnl = ((current_price - pos.entry_price) / pos.entry_price) * pos.size
+                    else:
+                        pnl = ((pos.entry_price - current_price) / pos.entry_price) * pos.size
                 else:
-                    pnl = ((pos.entry_price - current_price) / pos.entry_price) * pos.size
+                    pnl = Decimal('0')
 
-                quote_asset = 'USDT' if pos.symbol.endswith('USDT') else 'USD'
+                pair = SPOT_PAIRS.get(pos.symbol)
+                quote_asset = pair[1] if pair else 'USDT'
 
                 # Unlock original margin
                 unlock_funds(account, quote_asset, pos.margin, account_type='futures')
@@ -341,7 +449,12 @@ class OptionsChainView(APIView):
     permission_classes = [AllowAny]  # public, read-only market data
 
     def get(self, request, symbol):
+        gate = mock_finance_gate('Options trading')
+        if gate:
+            return gate
         symbol = symbol.upper()
+        if symbol not in SPOT_PAIRS:
+            return Response({'error': f'Unknown or unlisted symbol: {symbol}'}, status=status.HTTP_400_BAD_REQUEST)
         mark_price = float(get_live_price(symbol))
         step = 1000 if 'BTC' in symbol else 100
         base_strike = round(mark_price / step) * step
@@ -371,22 +484,32 @@ class OptionsTradeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        # Options debit real balance at a fixed simulated premium
+        # with no exercise/expiry settlement: mock mode only (M3).
+        gate = mock_finance_gate('Options trading')
+        if gate:
+            return gate
         user_id = request.data.get('user_id') or request.data.get('userId')
-        symbol = request.data.get('symbol', '').upper()
-        opt_type = request.data.get('type', 'call').lower()
+        symbol = str(request.data.get('symbol') or '').strip().upper()
+        opt_type = str(request.data.get('type') or 'call').strip().lower()
         strike_price_val = request.data.get('strike_price')
         size_val = request.data.get('size')
+
+        if symbol not in SPOT_PAIRS:
+            return Response({'error': f'Unknown or unlisted symbol: {symbol or "(missing)"}'}, status=status.HTTP_400_BAD_REQUEST)
+        if opt_type not in ('call', 'put'):
+            return Response({'error': 'Option type must be call or put'}, status=status.HTTP_400_BAD_REQUEST)
 
         account, error = require_own_account(request, user_id)
         if error:
             return error
 
         try:
-            strike_price = Decimal(str(strike_price_val))
-            size = Decimal(str(size_val))
+            strike_price = parse_amount(strike_price_val, field='strike price')
+            size = parse_amount(size_val, field='size')
             premium = Decimal('50.00') * size
-        except Exception:
-            return Response({'error': 'Invalid trade values'}, status=status.HTTP_400_BAD_REQUEST)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             with transaction.atomic():
@@ -464,32 +587,65 @@ class P2PSeedView(APIView):
             {'type': 'sell', 'asset': 'USDT', 'fiat': 'USD', 'price': Decimal('1.02'), 'available': Decimal('5000'), 'min': Decimal('50'), 'max': Decimal('2000'), 'methods': ['PayPal', 'Venmo']},
             {'type': 'buy', 'asset': 'USDT', 'fiat': 'USD', 'price': Decimal('0.99'), 'available': Decimal('50000'), 'min': Decimal('500'), 'max': Decimal('20000'), 'methods': ['Bank Transfer', 'Cash App']},
         ]
-        for ad_data in mock_ads:
-            P2PAd.objects.create(
-                user=merchant,
-                type=ad_data['type'],
-                asset=ad_data['asset'],
-                fiat=ad_data['fiat'],
-                price=ad_data['price'],
-                total_amount=ad_data['available'],
-                available_amount=ad_data['available'],
-                min_limit=ad_data['min'],
-                max_limit=ad_data['max'],
-                payment_methods=ad_data['methods'],
-                status='active'
-            )
+        with transaction.atomic():
+            # Paper-fund the seed merchant so escrow locks on sell
+            # ads can actually be satisfied in mock mode.
+            if not Balance.objects.filter(
+                    user_id=merchant.id, asset='USDT',
+                    account_type='spot', available__gte=Decimal('20000')).exists():
+                post_ledger_transaction(
+                    reference_id=f'P2P_SEED_FUND_{merchant.id}',
+                    transaction_type='MOCK_DEPOSIT',
+                    description='Paper funding for seeded P2P merchant',
+                    entries=[
+                        {'user': merchant, 'account_type': 'spot', 'asset': 'USDT', 'direction': 'credit', 'amount': Decimal('100000')},
+                        {'user': None, 'account_type': 'system_deposits', 'asset': 'USDT', 'direction': 'debit', 'amount': Decimal('100000')},
+                    ],
+                )
+            for ad_data in mock_ads:
+                P2PAd.objects.create(
+                    user=merchant,
+                    type=ad_data['type'],
+                    asset=ad_data['asset'],
+                    fiat=ad_data['fiat'],
+                    price=ad_data['price'],
+                    total_amount=ad_data['available'],
+                    available_amount=ad_data['available'],
+                    min_limit=ad_data['min'],
+                    max_limit=ad_data['max'],
+                    payment_methods=ad_data['methods'],
+                    status='active'
+                )
         return Response({'message': 'P2P mock ads seeded successfully'}, status=status.HTTP_200_OK)
 
 
+def _serialize_p2p_ad(a):
+    return {
+        'id': a.id,
+        'type': a.type,
+        'asset': a.asset,
+        'fiat': a.fiat,
+        'price': str(a.price),
+        'available_amount': str(a.available_amount),
+        'min_limit': str(a.min_limit),
+        'max_limit': str(a.max_limit),
+        'payment_methods': a.payment_methods,
+        # Never leak the merchant's email on the public ad list.
+        'merchant_name': a.user.display_name or f'Merchant #{a.user_id}',
+    }
+
+
 class P2PAdsView(APIView):
-    permission_classes = [AllowAny]  # public, read-only market data
+    # GET is public read-only market data; POST (create ad) requires
+    # auth and is mock-gated like order creation.
+    permission_classes = [AllowAny]
 
     def get(self, request):
         ad_type = request.query_params.get('type')
         asset = request.query_params.get('asset')
         fiat = request.query_params.get('fiat')
 
-        qs = P2PAd.objects.filter(status='active').order_by('price')
+        qs = P2PAd.objects.filter(status='active').select_related('user').order_by('price')
         if ad_type:
             qs = qs.filter(type=ad_type)
         if asset:
@@ -497,56 +653,136 @@ class P2PAdsView(APIView):
         if fiat:
             qs = qs.filter(fiat=fiat.upper())
 
-        ads = [
-            {
-                'id': a.id,
-                'type': a.type,
-                'asset': a.asset,
-                'fiat': a.fiat,
-                'price': str(a.price),
-                'available_amount': str(a.available_amount),
-                'min_limit': str(a.min_limit),
-                'max_limit': str(a.max_limit),
-                'payment_methods': a.payment_methods,
-                'merchant_name': a.user.display_name or a.user.email
-            }
-            for a in qs
-        ]
-        return Response({'ads': ads}, status=status.HTTP_200_OK)
+        return Response({'ads': [_serialize_p2p_ad(a) for a in qs]}, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        if not request.user or not request.user.is_authenticated:
+            return Response({'error': 'Authentication required.'}, status=status.HTTP_401_UNAUTHORIZED)
+        gate = mock_finance_gate('P2P trading')
+        if gate:
+            return gate
+        account, error = require_own_account(
+            request, request.data.get('user_id') or request.data.get('userId'))
+        if error:
+            return error
+        ad_type = str(request.data.get('type') or '').strip().lower()
+        asset = str(request.data.get('asset') or 'USDT').strip().upper()
+        fiat = str(request.data.get('fiat') or 'USD').strip().upper()
+        methods = request.data.get('methods') or request.data.get('payment_methods') or []
+        if ad_type not in ('buy', 'sell'):
+            return Response({'error': 'Ad type must be buy or sell'}, status=status.HTTP_400_BAD_REQUEST)
+        if asset not in ('USDT', 'BTC', 'ETH', 'BNB', 'USDC'):
+            return Response({'error': f'Unsupported P2P asset: {asset}'}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(methods, list) or not methods or len(methods) > 5:
+            return Response({'error': 'Provide 1-5 payment methods'}, status=status.HTTP_400_BAD_REQUEST)
+        methods = [str(m).strip()[:100] for m in methods if str(m).strip()]
+        if not methods:
+            return Response({'error': 'Provide 1-5 payment methods'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            price = parse_amount(request.data.get('price'), field='price')
+            total = parse_amount(
+                request.data.get('available') or request.data.get('total_amount'),
+                field='available amount')
+            min_limit = parse_amount(
+                request.data.get('min') or request.data.get('min_limit'),
+                field='minimum limit')
+            max_limit = parse_amount(
+                request.data.get('max') or request.data.get('max_limit'),
+                field='maximum limit')
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if min_limit > max_limit:
+            return Response({'error': 'Minimum limit cannot exceed maximum limit'}, status=status.HTTP_400_BAD_REQUEST)
+        ad = P2PAd.objects.create(
+            user=account, type=ad_type, asset=asset, fiat=fiat,
+            price=price, total_amount=total, available_amount=total,
+            min_limit=min_limit, max_limit=max_limit,
+            payment_methods=methods, status='active')
+        return Response({'message': 'Ad posted successfully', 'ad': _serialize_p2p_ad(ad)},
+                        status=status.HTTP_201_CREATED)
 
 
 class P2POrderView(APIView):
+    """P2P orders with real escrow (audit M2).
+
+    Creation locks the seller's crypto (available -> locked) and
+    decrements the ad; admin release consumes the lock and credits
+    the buyer, admin refund unlocks back to the seller. Creation is
+    additionally mock-gated until a user-facing paid/release/dispute
+    flow exists -- today every order needs admin arbitration.
+    """
+
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        gate = mock_finance_gate('P2P trading')
+        if gate:
+            return gate
         user_id = request.data.get('user_id') or request.data.get('userId')
-        ad_id = request.data.get('ad_id')
-        crypto_amount_val = request.data.get('crypto_amount')
-        payment_method = request.data.get('payment_method', 'Bank Transfer')
+        ad_id = request.data.get('ad_id') or request.data.get('adId')
+        crypto_amount_val = (
+            request.data.get('crypto_amount')
+            if request.data.get('crypto_amount') is not None
+            else request.data.get('cryptoAmount'))
+        payment_method = str(
+            request.data.get('payment_method')
+            or request.data.get('paymentMethod')
+            or request.data.get('method') or 'Bank Transfer').strip()
 
         account, error = require_own_account(request, user_id)
         if error:
             return error
+        try:
+            crypto_amount = parse_amount(crypto_amount_val, field='crypto amount')
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            ad = P2PAd.objects.get(id=ad_id, status='active')
-            crypto_amount = Decimal(str(crypto_amount_val))
-            fiat_amount = crypto_amount * ad.price
-        except Exception:
-            return Response({'error': 'Invalid ad or order amount'}, status=status.HTTP_400_BAD_REQUEST)
-
-        order = P2POrder.objects.create(
-            ad=ad,
-            buyer=account if ad.type == 'sell' else ad.user,
-            seller=ad.user if ad.type == 'sell' else account,
-            asset=ad.asset,
-            fiat=ad.fiat,
-            crypto_amount=crypto_amount,
-            fiat_amount=fiat_amount,
-            price=ad.price,
-            status='pending',
-            payment_method=payment_method
-        )
+            with transaction.atomic():
+                ad = (
+                    P2PAd.objects.select_for_update()
+                    .filter(id=ad_id, status='active').first())
+                if ad is None:
+                    return Response({'error': 'Ad not found or inactive'}, status=status.HTTP_404_NOT_FOUND)
+                if ad.user_id == account.id:
+                    return Response({'error': 'You cannot trade against your own ad.'}, status=status.HTTP_400_BAD_REQUEST)
+                fiat_amount = (crypto_amount * ad.price).quantize(Decimal('0.00000001'))
+                if fiat_amount < ad.min_limit or fiat_amount > ad.max_limit:
+                    return Response(
+                        {'error': f'Order value must be between {ad.min_limit} '
+                                  f'and {ad.max_limit} {ad.fiat}.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+                if crypto_amount > ad.available_amount:
+                    return Response({'error': 'Amount exceeds the ad available amount.'}, status=status.HTTP_400_BAD_REQUEST)
+                if ad.payment_methods and payment_method not in ad.payment_methods:
+                    return Response(
+                        {'error': f'Payment method must be one of: '
+                                  f'{", ".join(ad.payment_methods)}.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+                buyer = account if ad.type == 'sell' else ad.user
+                seller = ad.user if ad.type == 'sell' else account
+                # Escrow: lock the seller's crypto before the order
+                # exists. InsufficientFunds aborts the whole order.
+                lock_funds(seller, ad.asset, crypto_amount, account_type='spot')
+                ad.available_amount -= crypto_amount
+                ad.save(update_fields=['available_amount', 'updated_at'])
+                order = P2POrder.objects.create(
+                    ad=ad,
+                    buyer=buyer,
+                    seller=seller,
+                    asset=ad.asset,
+                    fiat=ad.fiat,
+                    crypto_amount=crypto_amount,
+                    fiat_amount=fiat_amount,
+                    price=ad.price,
+                    status='pending',
+                    payment_method=payment_method,
+                    escrow_locked=True,
+                )
+        except InsufficientFunds:
+            return Response(
+                {'error': 'Seller has insufficient available balance for escrow.'},
+                status=status.HTTP_400_BAD_REQUEST)
         return Response({'message': 'P2P Order initiated', 'orderId': order.id, 'status': 'pending'}, status=status.HTTP_200_OK)
 
     def get(self, request, user_id):
@@ -554,7 +790,9 @@ class P2POrderView(APIView):
         if error:
             return error
 
-        orders = P2POrder.objects.filter(buyer_id=account.id).order_by('-created_at') | P2POrder.objects.filter(seller_id=account.id).order_by('-created_at')
+        orders = P2POrder.objects.filter(
+            Q(buyer_id=account.id) | Q(seller_id=account.id)
+        ).order_by('-created_at')[:50]
         data = [
             {
                 'id': o.id,
@@ -565,9 +803,11 @@ class P2POrderView(APIView):
                 'price': str(o.price),
                 'status': o.status,
                 'payment_method': o.payment_method,
+                'escrow_locked': o.escrow_locked,
+                'role': 'buyer' if o.buyer_id == account.id else 'seller',
                 'created_at': o.created_at.isoformat() if o.created_at else None
             }
-            for o in orders[:50]
+            for o in orders
         ]
         return Response({'orders': data}, status=status.HTTP_200_OK)
 
@@ -579,12 +819,12 @@ class CopyTradingMastersView(APIView):
     permission_classes = [AllowAny]  # public, read-only market data
 
     def get(self, request):
-        masters = [
-            {'name': 'Alpha Whale', 'roi': '+148.5%', 'win_rate': '82%', 'copiers': 1420, 'assets': ['BTC', 'ETH'], 'risk': 'Moderate'},
-            {'name': 'Solana Sniper', 'roi': '+234.1%', 'win_rate': '76%', 'copiers': 980, 'assets': ['SOL', 'JUP'], 'risk': 'High'},
-            {'name': 'Delta Neutral Bot', 'roi': '+45.2%', 'win_rate': '94%', 'copiers': 3100, 'assets': ['USDT', 'BTC'], 'risk': 'Low'},
-        ]
-        return Response({'masters': masters}, status=status.HTTP_200_OK)
+        # Hardcoded masters/ROI are simulated marketing data; do not
+        # present them as real in production (audit M3).
+        gate = mock_finance_gate('Copy trading')
+        if gate:
+            return gate
+        return Response({'masters': COPY_MASTERS}, status=status.HTTP_200_OK)
 
 
 class CopyTradingAllocationsView(APIView):
@@ -613,20 +853,24 @@ class CopyTradingCopyView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        gate = mock_finance_gate('Copy trading')
+        if gate:
+            return gate
         user_id = request.data.get('user_id') or request.data.get('userId')
-        master_name = request.data.get('master_name')
+        master_name = str(request.data.get('master_name') or '').strip()
         amount_val = request.data.get('amount')
+
+        if master_name not in {m['name'] for m in COPY_MASTERS}:
+            return Response({'error': 'Unknown master trader'}, status=status.HTTP_400_BAD_REQUEST)
 
         account, error = require_own_account(request, user_id)
         if error:
             return error
 
         try:
-            amount = Decimal(str(amount_val))
-            if amount <= 0:
-                raise ValueError()
-        except Exception:
-            return Response({'error': 'Invalid allocation amount'}, status=status.HTTP_400_BAD_REQUEST)
+            amount = parse_amount(amount_val)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             with transaction.atomic():
@@ -647,6 +891,7 @@ class CopyTradingStopView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        # Stopping returns locked principal; always available.
         user_id = request.data.get('user_id') or request.data.get('userId')
         alloc_id = request.data.get('allocation_id')
 
@@ -668,27 +913,125 @@ class CopyTradingStopView(APIView):
 # ==============================================================================
 # EARN & STAKING VIEWS
 # ==============================================================================
+def _serialize_stake(stake):
+    return {
+        'id': stake.id,
+        'asset': stake.asset,
+        'amount': str(stake.amount),
+        'apy': str(capped_apy(stake.apy)),
+        'status': stake.status,
+        'product_type': stake.product_type,
+        'plan_id': stake.plan_id,
+        'maturity_at': stake.maturity_at.isoformat() if stake.maturity_at else None,
+        'earned': f'{accrued_yield(stake):.8f}' if stake.status == 'active' else '0.00000000',
+        'created_at': stake.created_at.isoformat() if stake.created_at else None,
+    }
+
+
+def _redeem_stake(account, stake_id, product_types):
+    """Redeem an own active stake of one of ``product_types``.
+
+    Principal always unlocks. Yield (principal x capped APY x
+    elapsed, accrual stops at maturity) is credited through the
+    double-entry ledger and only in mock/paper mode -- in production
+    there is no reserve backing it, so earned is 0 (audit C3/H6).
+    Maturity is enforced: locked-term stakes cannot redeem early.
+    Returns (response_data, error_response).
+    """
+    try:
+        with transaction.atomic():
+            stake = (
+                Stake.objects.select_for_update()
+                .filter(id=stake_id, user_id=account.id, status='active',
+                        product_type__in=product_types)
+                .first())
+            if stake is None:
+                return None, Response(
+                    {'error': 'Stake not found, already redeemed, or '
+                              'belongs to a different product.'},
+                    status=status.HTTP_404_NOT_FOUND)
+            now = timezone.now()
+            if stake.maturity_at and now < stake.maturity_at:
+                return None, Response(
+                    {'error': f'Stake is locked until '
+                              f'{stake.maturity_at.isoformat()}.',
+                     'code': 'stake_locked',
+                     'maturity_at': stake.maturity_at.isoformat()},
+                    status=status.HTTP_409_CONFLICT)
+            principal = Decimal(str(stake.amount))
+            earned = accrued_yield(stake, now) if mock_finance_enabled() else Decimal('0')
+            unlock_funds(account, stake.asset, principal, account_type='spot')
+            if earned > 0:
+                post_ledger_transaction(
+                    reference_id=f'STAKE_YIELD_{stake.id}',
+                    transaction_type='STAKE_YIELD',
+                    description=f'Yield for stake #{stake.id} ({stake.product_type or "legacy"})',
+                    entries=[
+                        {'user': account, 'account_type': 'spot', 'asset': stake.asset, 'direction': 'credit', 'amount': earned},
+                        {'user': None, 'account_type': 'system_yield', 'asset': stake.asset, 'direction': 'debit', 'amount': earned},
+                    ],
+                )
+            stake.status = 'redeemed'
+            stake.redeemed_at = now
+            stake.save(update_fields=['status', 'redeemed_at'])
+    except InsufficientFunds:
+        return None, Response(
+            {'error': 'Locked balance is inconsistent; contact support.'},
+            status=status.HTTP_409_CONFLICT)
+    return {
+        'message': 'Redeemed successfully',
+        'principal': str(principal),
+        'earned': f'{earned:.8f}',
+    }, None
+
+
 class EarnSubscribeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        gate = mock_finance_gate('Earn')
+        if gate:
+            return gate
         user_id = request.data.get('user_id') or request.data.get('userId')
-        asset = request.data.get('asset', 'USDT').upper()
+        asset = str(request.data.get('asset') or 'USDT').strip().upper()
         amount_val = request.data.get('amount')
-        apy_val = request.data.get('apy', '8.5')
+        # NOTE: any client-supplied `apy` is ignored. The rate comes
+        # from the server-side plan for the asset/term only (C3).
+        term_raw = request.data.get('duration_days',
+                                    request.data.get('term_days', 0))
+
+        plan = EARN_PLANS.get(asset)
+        if plan is None:
+            return Response(
+                {'error': f'No earn plan for {asset}. '
+                          f'Available: {", ".join(sorted(EARN_PLANS))}.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        try:
+            term_days = int(term_raw)
+        except (TypeError, ValueError):
+            return Response({'error': 'Invalid duration'}, status=status.HTTP_400_BAD_REQUEST)
+        if term_days not in EARN_TERMS:
+            return Response(
+                {'error': f'Duration must be one of: '
+                          f'{", ".join(str(d) for d in sorted(EARN_TERMS))} days.'},
+                status=status.HTTP_400_BAD_REQUEST)
 
         account, error = require_own_account(request, user_id)
         if error:
             return error
 
         try:
-            amount = Decimal(str(amount_val))
-            apy = Decimal(str(apy_val))
-            if amount <= 0:
-                raise ValueError()
-        except Exception:
-            return Response({'error': 'Invalid staking amount'}, status=status.HTTP_400_BAD_REQUEST)
+            amount = parse_amount(amount_val)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if amount < plan['min']:
+            return Response(
+                {'error': f"Minimum stake is {plan['min']} {asset}."},
+                status=status.HTTP_400_BAD_REQUEST)
 
+        apy = capped_apy(plan['apy'] + EARN_TERMS[term_days])
+        maturity_at = (
+            timezone.now() + timedelta(days=term_days)) if term_days else None
         try:
             with transaction.atomic():
                 lock_funds(account, asset, amount, account_type='spot')
@@ -697,9 +1040,16 @@ class EarnSubscribeView(APIView):
                     asset=asset,
                     amount=amount,
                     apy=apy,
-                    status='active'
+                    status='active',
+                    product_type=Stake.PRODUCT_EARN,
+                    maturity_at=maturity_at,
                 )
-            return Response({'message': 'Staked successfully', 'stakeId': stake.id}, status=status.HTTP_200_OK)
+            return Response({
+                'message': 'Staked successfully',
+                'stakeId': stake.id,
+                'apy': str(apy),
+                'maturity_at': maturity_at.isoformat() if maturity_at else None,
+            }, status=status.HTTP_200_OK)
         except InsufficientFunds:
             return Response({'error': f'Insufficient {asset} available in spot wallet'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -712,19 +1062,12 @@ class EarnSubscriptionsView(APIView):
         if error:
             return error
 
-        stakes = Stake.objects.filter(user_id=account.id, status='active')
-        data = [
-            {
-                'id': s.id,
-                'asset': s.asset,
-                'amount': str(s.amount),
-                'apy': str(s.apy),
-                'status': s.status,
-                'created_at': s.created_at.isoformat() if s.created_at else None
-            }
-            for s in stakes
-        ]
-        return Response({'subscriptions': data}, status=status.HTTP_200_OK)
+        stakes = Stake.objects.filter(
+            user_id=account.id, status='active',
+            product_type__in=(Stake.PRODUCT_EARN, '')).order_by('-created_at')
+        return Response(
+            {'subscriptions': [_serialize_stake(s) for s in stakes]},
+            status=status.HTTP_200_OK)
 
 
 class EarnRedeemView(APIView):
@@ -733,40 +1076,26 @@ class EarnRedeemView(APIView):
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
         stake_id = request.data.get('stake_id')
-
         account, error = require_own_account(request, user_id)
         if error:
             return error
-
-        try:
-            with transaction.atomic():
-                stake = Stake.objects.select_for_update().get(id=stake_id, user_id=account.id, status='active')
-                unlock_funds(account, stake.asset, stake.amount, account_type='spot')
-                stake.status = 'redeemed'
-                stake.redeemed_at = timezone.now()
-                stake.save()
-            return Response({'message': 'Earn stake redeemed successfully'}, status=status.HTTP_200_OK)
-        except Stake.DoesNotExist:
-            return Response({'error': 'Stake not found or already redeemed'}, status=status.HTTP_404_NOT_FOUND)
+        data, error_response = _redeem_stake(
+            account, stake_id, (Stake.PRODUCT_EARN, ''))
+        if error_response:
+            return error_response
+        return Response(data, status=status.HTTP_200_OK)
 
 
 # ==============================================================================
 # INVEST / QUANTIFY VIEWS
 # ==============================================================================
-QUANTIFY_PLANS = [
-    {'id': 1, 'title': 'USDT Arbitrage 1 day quantitative trading', 'days': 1, 'dailyInterest': 0.28, 'min': 10, 'max': 100, 'soldOut': 12},
-    {'id': 2, 'title': 'USDT Arbitrage 2 days quantitative trading', 'days': 2, 'dailyInterest': 0.35, 'min': 100, 'max': 500, 'soldOut': 45},
-    {'id': 3, 'title': 'USDT Arbitrage 30 days quantitative trading', 'days': 30, 'dailyInterest': 0.50, 'min': 500, 'max': 1000, 'soldOut': 78},
-    {'id': 4, 'title': 'USDT Arbitrage 90 days quantitative trading', 'days': 90, 'dailyInterest': 0.80, 'min': 1000, 'max': 5000, 'soldOut': 89},
-    {'id': 5, 'title': 'USDT Arbitrage 180 days quantitative trading', 'days': 180, 'dailyInterest': 1.20, 'min': 5000, 'max': 10000, 'soldOut': 95},
-    {'id': 6, 'title': 'USDT Arbitrage 360 days quantitative trading', 'days': 360, 'dailyInterest': 2.00, 'min': 10000, 'max': 50000, 'soldOut': 98},
-]
-
-
 class InvestQuantifyPlansView(APIView):
     permission_classes = [AllowAny]  # public, read-only market data
 
     def get(self, request):
+        gate = mock_finance_gate('Invest')
+        if gate:
+            return gate
         return Response({'plans': QUANTIFY_PLANS}, status=status.HTTP_200_OK)
 
 
@@ -774,8 +1103,11 @@ class InvestQuantifyBuyView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        gate = mock_finance_gate('Invest')
+        if gate:
+            return gate
         user_id = request.data.get('user_id') or request.data.get('userId')
-        plan_id = request.data.get('planId')
+        plan_id = request.data.get('planId', request.data.get('plan_id'))
         amount_val = request.data.get('amount')
 
         if plan_id is None or amount_val is None:
@@ -785,34 +1117,47 @@ class InvestQuantifyBuyView(APIView):
         if error:
             return error
 
-        plan = next((p for p in QUANTIFY_PLANS if p['id'] == int(plan_id)), None)
+        try:
+            plan = next((p for p in QUANTIFY_PLANS if p['id'] == int(plan_id)), None)
+        except (TypeError, ValueError):
+            plan = None
         if not plan:
             return Response({'error': 'Plan not found'}, status=status.HTTP_404_NOT_FOUND)
 
         try:
-            purchase_amount = Decimal(str(amount_val))
-            if purchase_amount < Decimal(str(plan['min'])) or purchase_amount > Decimal(str(plan['max'])):
-                return Response({'error': f"Amount must be between {plan['min']} and {plan['max']} USDT"}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception:
-            return Response({'error': 'Invalid amount'}, status=status.HTTP_400_BAD_REQUEST)
+            purchase_amount = parse_amount(amount_val)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if purchase_amount < Decimal(str(plan['min'])) or purchase_amount > Decimal(str(plan['max'])):
+            return Response({'error': f"Amount must be between {plan['min']} and {plan['max']} USDT"}, status=status.HTTP_400_BAD_REQUEST)
 
-        annual_apy = (Decimal(str(plan['dailyInterest'])) * Decimal('365')) / Decimal('100')
+        # Advertised daily rates annualize far above the sane cap;
+        # stored APY is capped (see products.QUANTIFY_PLANS note).
+        annual_apy = capped_apy(
+            (Decimal(str(plan['dailyInterest'])) * Decimal('365')) / Decimal('100'))
+        maturity_at = timezone.now() + timedelta(days=plan['days'])
 
         try:
             with transaction.atomic():
                 lock_funds(account, 'USDT', purchase_amount, account_type='spot')
-                Stake.objects.create(
+                stake = Stake.objects.create(
                     user=account,
                     asset='USDT',
                     amount=purchase_amount,
                     apy=annual_apy,
-                    status='active'
+                    status='active',
+                    product_type=Stake.PRODUCT_INVEST_QUANTIFY,
+                    plan_id=plan['id'],
+                    maturity_at=maturity_at,
                 )
-            return Response({'message': f"Successfully purchased {plan['title']}"}, status=status.HTTP_200_OK)
+            return Response({
+                'message': f"Successfully purchased {plan['title']}",
+                'stakeId': stake.id,
+                'apy': str(annual_apy),
+                'maturity_at': maturity_at.isoformat(),
+            }, status=status.HTTP_200_OK)
         except InsufficientFunds:
             return Response({'error': 'Insufficient USDT balance'}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class InvestPledgesView(APIView):
@@ -823,26 +1168,16 @@ class InvestPledgesView(APIView):
         if error:
             return error
 
-        stakes = Stake.objects.filter(user_id=account.id, status='active').order_by('-created_at')
-        now = timezone.now()
+        stakes = Stake.objects.filter(
+            user_id=account.id, status='active',
+            product_type__in=(
+                Stake.PRODUCT_INVEST_PLEDGE,
+                Stake.PRODUCT_INVEST_QUANTIFY)).order_by('-created_at')
         pledges_data = []
         for s in stakes:
-            c_at = s.created_at
-            seconds_elapsed = Decimal(str((now - c_at).total_seconds()))
-            years_elapsed = seconds_elapsed / Decimal(str(365 * 24 * 3600))
-            principal = Decimal(str(s.amount))
-            apy = Decimal(str(s.apy))
-            earned = principal * apy * years_elapsed
-            pledges_data.append({
-                'id': s.id,
-                'user_id': s.user_id,
-                'asset': s.asset,
-                'amount': str(s.amount),
-                'apy': str(s.apy),
-                'status': s.status,
-                'created_at': s.created_at.isoformat() if s.created_at else None,
-                'earned': f'{earned:.8f}'
-            })
+            row = _serialize_stake(s)
+            row['user_id'] = s.user_id
+            pledges_data.append(row)
         return Response({'pledges': pledges_data}, status=status.HTTP_200_OK)
 
 
@@ -850,11 +1185,19 @@ class InvestPledgeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        gate = mock_finance_gate('Invest')
+        if gate:
+            return gate
         user_id = request.data.get('user_id') or request.data.get('userId')
-        asset = (request.data.get('asset') or 'USDT').upper()
+        asset = str(request.data.get('asset') or 'USDT').strip().upper()
         amount_val = request.data.get('amount')
 
-        if not amount_val:
+        if asset not in PLEDGE_RATES:
+            return Response(
+                {'error': f'No pledge plan for {asset}. '
+                          f'Available: {", ".join(sorted(PLEDGE_RATES))}.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        if amount_val is None:
             return Response({'error': 'Invalid parameters'}, status=status.HTTP_400_BAD_REQUEST)
 
         account, error = require_own_account(request, user_id)
@@ -862,30 +1205,30 @@ class InvestPledgeView(APIView):
             return error
 
         try:
-            pledge_amount = Decimal(str(amount_val))
-            if pledge_amount <= 0:
-                raise ValueError()
-        except Exception:
-            return Response({'error': 'Invalid amount'}, status=status.HTTP_400_BAD_REQUEST)
+            pledge_amount = parse_amount(amount_val)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        rates = {'USDT': Decimal('0.18'), 'BTC': Decimal('0.08'), 'ETH': Decimal('0.06')}
-        apy = rates.get(asset, Decimal('0.05'))
+        apy = capped_apy(PLEDGE_RATES[asset])
 
         try:
             with transaction.atomic():
                 lock_funds(account, asset, pledge_amount, account_type='spot')
-                Stake.objects.create(
+                stake = Stake.objects.create(
                     user=account,
                     asset=asset,
                     amount=pledge_amount,
                     apy=apy,
-                    status='active'
+                    status='active',
+                    product_type=Stake.PRODUCT_INVEST_PLEDGE,
                 )
-            return Response({'message': 'Pledged successfully'}, status=status.HTTP_200_OK)
+            return Response({
+                'message': 'Pledged successfully',
+                'stakeId': stake.id,
+                'apy': str(apy),
+            }, status=status.HTTP_200_OK)
         except InsufficientFunds:
             return Response({'error': f'Insufficient {asset} in Spot wallet to pledge'}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class InvestRedeemView(APIView):
@@ -902,40 +1245,14 @@ class InvestRedeemView(APIView):
         if error:
             return error
 
-        try:
-            with transaction.atomic():
-                stake = Stake.objects.select_for_update().get(id=stake_id, user_id=account.id, status='active')
-                now = timezone.now()
-                c_at = stake.created_at
-                years_elapsed = Decimal(str((now - c_at).total_seconds())) / Decimal(str(365 * 24 * 3600))
-                principal = Decimal(str(stake.amount))
-                apy = Decimal(str(stake.apy))
-                earned = principal * apy * years_elapsed
-
-                unlock_funds(account, stake.asset, principal, account_type='spot')
-                bal, _ = Balance.objects.select_for_update().get_or_create(
-                    user_id=account.id,
-                    asset=stake.asset,
-                    account_type='spot',
-                    defaults={'available': Decimal('0'), 'locked': Decimal('0'), 'total': Decimal('0')}
-                )
-                bal.available += earned
-                bal.total += earned
-                bal.save()
-
-                stake.status = 'redeemed'
-                stake.redeemed_at = timezone.now()
-                stake.save()
-
-            return Response({
-                'message': 'Redeemed successfully',
-                'principal': str(principal),
-                'earned': f'{earned:.8f}'
-            }, status=status.HTTP_200_OK)
-        except Stake.DoesNotExist:
-            return Response({'error': 'Pledge not found or already redeemed'}, status=status.HTTP_404_NOT_FOUND)
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        # Only invest-product stakes redeem here; an earn stake
+        # (or legacy row) cannot be cashed out through invest (C3).
+        data, error_response = _redeem_stake(
+            account, stake_id,
+            (Stake.PRODUCT_INVEST_PLEDGE, Stake.PRODUCT_INVEST_QUANTIFY))
+        if error_response:
+            return error_response
+        return Response(data, status=status.HTTP_200_OK)
 
 
 # ==============================================================================
@@ -1210,86 +1527,29 @@ class AdminWithdrawalActionView(APIView):
     def post(self, request, uuid, action):
         if action not in ('approve', 'reject'):
             return Response({'error': 'Invalid action'}, status=status.HTTP_400_BAD_REQUEST)
+        gate_error = _admin_step_up(request)
+        if gate_error:
+            return gate_error
 
-        with transaction.atomic():
-            wd = (
-                WithdrawalRequest.objects.select_for_update()
-                .filter(withdrawal_uuid=uuid)
-                .first()
-            )
-            if not wd:
-                return Response({'error': 'Withdrawal request not found'}, status=status.HTTP_404_NOT_FOUND)
-            if wd.status != 'pending':
-                return Response(
-                    {'error': f'Withdrawal is already {wd.status}.'},
-                    status=status.HTTP_409_CONFLICT,
-                )
+        # Single row-locked path shared with the Django-admin queue
+        # (apps.wallets.services): same refund ledger reference,
+        # txid format + uniqueness enforced there (audit H7).
+        if action == 'approve':
+            provider_txid = (
+                request.data.get('provider_txid')
+                or request.data.get('providerTxid') or '')
+            wd, err, http_status = complete_withdrawal(
+                uuid, provider_txid, request, source='react_admin_api')
+            if err:
+                return Response({'error': err}, status=http_status)
+            return Response({'message': 'Withdrawal approved', 'status': 'completed'}, status=status.HTTP_200_OK)
 
-            if action == 'approve':
-                # A real provider txid is required to complete a
-                # withdrawal (also enforced by a DB trigger); the old
-                # code fabricated one, which defeated that check.
-                provider_txid = str(
-                    request.data.get('provider_txid')
-                    or request.data.get('providerTxid')
-                    or ''
-                ).strip()
-                if not provider_txid:
-                    return Response(
-                        {'error': 'Provider transaction ID is required to approve a withdrawal.'},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
-                previous_status = wd.status
-                wd.status = 'completed'
-                wd.provider_txid = provider_txid
-                wd.save(update_fields=['status', 'provider_txid', 'updated_at'])
-                record_admin_action(
-                    request, withdrawal_action_name('completed'),
-                    'WithdrawalRequest', str(wd.withdrawal_uuid),
-                    target_account=GoalignAccount.objects.filter(id=wd.user_id).first() or wd.user_id,
-                    metadata={
-                        'source': 'react_admin_api',
-                        'before': {'status': previous_status},
-                        'after': {'status': 'completed'},
-                        'amount': str(wd.amount),
-                        'asset': wd.asset,
-                        'network': wd.network,
-                        'provider_txid': provider_txid,
-                    },
-                )
-                return Response({'message': 'Withdrawal approved', 'status': 'completed'}, status=status.HTTP_200_OK)
-
-            # reject: refund exactly once, to the owning account.
-            account = GoalignAccount.objects.filter(id=wd.user_id).first()
-            if not account:
-                return Response({'error': 'Withdrawal owner not found'}, status=status.HTTP_404_NOT_FOUND)
-            previous_status = wd.status
-            wd.status = 'rejected'
-            wd.save(update_fields=['status', 'updated_at'])
-            post_ledger_transaction(
-                reference_id=f"WD_REFUND_{uuid}",
-                transaction_type='WITHDRAWAL_REJECT_REFUND',
-                description=f'Refund for rejected withdrawal {uuid}',
-                entries=[
-                    {'user': account, 'account_type': 'spot', 'asset': wd.asset, 'direction': 'credit', 'amount': wd.amount},
-                    {'user': None, 'account_type': 'system_withdrawals', 'asset': wd.asset, 'direction': 'debit', 'amount': wd.amount}
-                ]
-            )
-            record_admin_action(
-                request, withdrawal_action_name('rejected'),
-                'WithdrawalRequest', str(wd.withdrawal_uuid),
-                target_account=account,
-                metadata={
-                    'source': 'react_admin_api',
-                    'before': {'status': previous_status},
-                    'after': {'status': 'rejected'},
-                    'amount': str(wd.amount),
-                    'asset': wd.asset,
-                    'network': wd.network,
-                    'reason': str(request.data.get('reason') or ''),
-                },
-            )
-            return Response({'message': 'Withdrawal rejected and funds refunded to user spot wallet', 'status': 'rejected'}, status=status.HTTP_200_OK)
+        wd, err, http_status = reject_withdrawal(
+            uuid, request, source='react_admin_api',
+            reason=str(request.data.get('reason') or ''))
+        if err:
+            return Response({'error': err}, status=http_status)
+        return Response({'message': 'Withdrawal rejected and funds refunded to user spot wallet', 'status': 'rejected'}, status=status.HTTP_200_OK)
 
 
 # Assets the wallet UI supports; admin funding is limited to these.
@@ -1300,6 +1560,9 @@ class AdminFundUserView(APIView):
     permission_classes = [IsGoalignAdmin]
 
     def post(self, request, userId):
+        gate_error = _admin_step_up(request)
+        if gate_error:
+            return gate_error
         account = resolve_goalign_account(userId)
         if not account:
             return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
@@ -1346,6 +1609,9 @@ class AdminUserUpdateView(APIView):
     permission_classes = [IsGoalignAdmin]
 
     def post(self, request, userId, field):
+        gate_error = _admin_step_up(request)
+        if gate_error:
+            return gate_error
         account = resolve_goalign_account(userId)
         if not account:
             return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)

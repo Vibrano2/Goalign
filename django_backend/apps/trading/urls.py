@@ -1,6 +1,6 @@
 from django.urls import path
 from .views import (
-    TradeOrderView,
+    TradeOrderView, TradeOrderCancelView,
     FuturesOpenView, FuturesPositionsView, FuturesCloseView,
     OptionsChainView, OptionsTradeView, OptionsPositionsView,
     P2PSeedView, P2PAdsView, P2POrderView,
@@ -21,6 +21,8 @@ urlpatterns = [
     path('trade/order/', TradeOrderView.as_view(), name='trade_order_slash'),
     path('trade/orders/<str:user_id>', TradeOrderView.as_view(), name='trade_orders'),
     path('trade/orders/<str:user_id>/', TradeOrderView.as_view(), name='trade_orders_slash'),
+    path('trade/order/<int:order_id>/cancel', TradeOrderCancelView.as_view(), name='trade_order_cancel'),
+    path('trade/order/<int:order_id>/cancel/', TradeOrderCancelView.as_view(), name='trade_order_cancel_slash'),
 
     # Futures
     path('futures/open', FuturesOpenView.as_view(), name='futures_open'),

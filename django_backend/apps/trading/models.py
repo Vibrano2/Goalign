@@ -124,6 +124,11 @@ class P2POrder(models.Model):
     price = models.DecimalField(max_digits=30, decimal_places=8)
     status = models.CharField(max_length=20, default='pending')
     payment_method = models.CharField(max_length=50)
+    # True only when the seller's crypto was actually locked in
+    # escrow at order creation (audit M2). Legacy orders created
+    # before escrow existed have this False and admin release/refund
+    # refuses to pretend escrow moved for them.
+    escrow_locked = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -154,12 +159,24 @@ class CopyAllocation(models.Model):
 
 
 class Stake(models.Model):
+    # product_type separates the products that share this table
+    # (audit C3): 'earn', 'invest_pledge', 'invest_quantify'. Legacy
+    # rows predate the column and have '' -- they redeem through the
+    # earn path only, with APY capped at accrual time. apy is always
+    # a fraction (0.085 = 8.5%/yr), set server-side from the plan.
+    PRODUCT_EARN = 'earn'
+    PRODUCT_INVEST_PLEDGE = 'invest_pledge'
+    PRODUCT_INVEST_QUANTIFY = 'invest_quantify'
+
     id = models.AutoField(primary_key=True)
     user = models.ForeignKey(GoalignAccount, on_delete=models.CASCADE, db_column='user_id')
     asset = models.CharField(max_length=20)
     amount = models.DecimalField(max_digits=30, decimal_places=8)
     apy = models.DecimalField(max_digits=10, decimal_places=4)
     status = models.CharField(max_length=20, default='active')
+    product_type = models.CharField(max_length=30, blank=True, default='')
+    plan_id = models.IntegerField(null=True, blank=True)
+    maturity_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     redeemed_at = models.DateTimeField(null=True, blank=True)
 

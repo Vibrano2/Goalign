@@ -7,8 +7,28 @@ from urllib.parse import urlparse
 
 # Fail closed: production must configure its own secret, hosts, and CORS
 # origins explicitly. No wildcard or known-value fallbacks.
-if not os.getenv('SECRET_KEY') or SECRET_KEY == 'unsafe-fallback-key-for-dev':
-    print('FATAL: SECRET_KEY must be set in production.')
+_KNOWN_EXAMPLE_SECRETS = {
+    'unsafe-fallback-key-for-dev',
+    'django-insecure-goaling-prod-2026-key',
+    'change-me', 'changeme', 'secret', 'your-secret-key',
+}
+if (not os.getenv('SECRET_KEY')
+        or SECRET_KEY in _KNOWN_EXAMPLE_SECRETS
+        or SECRET_KEY.startswith('django-insecure-')
+        or len(SECRET_KEY) < 32):
+    print('FATAL: SECRET_KEY must be a generated secret of at least 32 '
+          'characters in production (example/dev values are rejected). '
+          'Generate one with: python -c "from django.core.management.utils '
+          'import get_random_secret_key; print(get_random_secret_key())"')
+    sys.exit(1)
+
+# Email OTP / password reset are always enabled, so production must be
+# able to actually deliver mail. Fail closed instead of silently
+# claiming "code sent" (audit H11).
+if not EMAIL_HOST or not DEFAULT_FROM_EMAIL:
+    print('FATAL: EMAIL_HOST and DEFAULT_FROM_EMAIL must be set in '
+          'production (email OTP and password reset depend on SMTP). '
+          'See CPANEL_DEPLOYMENT_GUIDE.md / django_backend/.env.example.')
     sys.exit(1)
 
 ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', '').split(',') if h.strip()]

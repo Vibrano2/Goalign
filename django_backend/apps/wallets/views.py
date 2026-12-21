@@ -11,7 +11,12 @@ from apps.wallets.models import Balance, WithdrawalRequest
 from apps.authentication.models import GoalignAccount
 from apps.authentication.identity import require_own_account
 from apps.authentication.services import ensure_starter_balances, mock_finance_enabled
+from apps.authentication.verification import step_up_error
 from apps.ledger.services import post_ledger_transaction, FinancialError, InsufficientFunds
+from apps.payments.validation import (
+    SUPPORTED_ASSETS, SUPPORTED_NETWORKS, pair_supported,
+    parse_amount, validate_address,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,36 +68,51 @@ class BalancesView(APIView):
 
 class DepositAddressView(APIView):
     """
-    GET /api/wallet/deposit-address?coin=USDT&network=TRC20
-    Returns a deposit address for the requested asset and network.
+    GET /api/wallet/deposit-address[?coin=USDT&network=TRC20]
+
+    Manual deposits only: returns the admin-configured platform
+    deposit channels (same data as GET /api/wallet/deposit/manual).
+    With coin+network, also returns that channel's address as
+    ``address`` for compatibility. There is no per-user/permanent
+    address and no automatic crediting: users submit the txid via
+    POST /api/wallet/deposit/manual for admin verification.
     """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        # Real deposits: permanent per-customer Ivorypay address.
-        from apps.payments.client import ivorypay_configured
-        if ivorypay_configured():
-            from apps.payments.views import IvorypayPermanentAddressView
-            return IvorypayPermanentAddressView().get(request)
-        if not mock_finance_enabled():
-            return Response(
-                {'error': 'Deposit addresses are not available. '
-                          'Use POST /api/wallet/deposit/ivorypay.'},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
-        coin = request.query_params.get('coin')
-        network = request.query_params.get('network')
-
-        if not coin or not network:
-            return Response(
-                {'error': 'Missing coin or network parameter'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        # Generates deterministic mock deposit address for dev/testing
-        deterministic_hash = abs(hash(f"{coin}_{network}")) % 100000000
-        mock_addr = f"0x{deterministic_hash:08x}{coin.upper()}{network.upper()}"
-        return Response({'address': mock_addr}, status=status.HTTP_200_OK)
+        from apps.payments.manual_deposits import get_deposit_channels
+        channels = get_deposit_channels()
+        coin = (request.query_params.get('coin')
+                or request.query_params.get('asset') or '').strip().upper()
+        network = (request.query_params.get('network') or '').strip().upper()
+        payload = {
+            'manual': True,
+            'channels': channels,
+            'message': 'Send to a listed platform address, then submit '
+                       'the transaction ID via POST '
+                       '/api/wallet/deposit/manual for admin verification.',
+        }
+        if coin or network:
+            match = next(
+                (c for c in channels
+                 if (not coin or c['asset'].upper() == coin)
+                 and (not network or c['network'].upper() == network)),
+                None)
+            if match is None:
+                payload['error'] = (
+                    'No active manual deposit channel for '
+                    f'{coin or "any asset"} on {network or "any network"}.')
+                return Response(payload, status=status.HTTP_404_NOT_FOUND)
+            payload.update({
+                'address': match['address'],
+                'asset': match['asset'],
+                'network': match['network'],
+                'channel': match,
+            })
+        elif not channels:
+            payload['error'] = 'No manual deposit channels are configured yet.'
+            return Response(payload, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response(payload, status=status.HTTP_200_OK)
 
 
 class DepositView(APIView):
@@ -162,6 +182,12 @@ class WithdrawView(APIView):
         )
         if error:
             return error
+        # Step-up gate (audit H1): verified email for everyone, plus a
+        # valid TOTP code (totp_code) when 2FA is enabled.
+        gate_error = step_up_error(request, account,
+                                   require_email_verified=True)
+        if gate_error:
+            return gate_error
         asset = request.data.get('asset')
         amount_val = request.data.get('amount')
         address = request.data.get('address')
@@ -177,37 +203,47 @@ class WithdrawView(APIView):
 
         if payout_method not in ('crypto', 'bank_transfer', 'mobile_money'):
             return Response({'error': 'Invalid payout method'}, status=status.HTTP_400_BAD_REQUEST)
+        if payout_method in ('bank_transfer', 'mobile_money'):
+            # No fiat/mobile-money payout rail exists; accepting
+            # these would strand user funds with
+            # no recorded fiat amount or rate (audit H7). Fail closed.
+            return Response(
+                {'error': 'Fiat and mobile-money withdrawals are not '
+                          'available. Withdraw to a crypto address instead.',
+                 'code': 'payout_method_disabled'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE)
         if not asset or not amount_val:
             return Response({'error': 'Missing required withdrawal parameters'}, status=status.HTTP_400_BAD_REQUEST)
-        if payout_method == 'crypto' and (not address or not network):
-            return Response({'error': 'Missing required withdrawal parameters'}, status=status.HTTP_400_BAD_REQUEST)
-        if payout_method in ('bank_transfer', 'mobile_money'):
-            if asset.upper() not in ('USDT', 'USDC'):
-                return Response({'error': 'Fiat/mobile-money withdrawals are denominated in USDT or USDC'}, status=status.HTTP_400_BAD_REQUEST)
-            if not fiat_currency or not account_number:
-                return Response({'error': 'Missing fiat payout destination (currency/account number)'}, status=status.HTTP_400_BAD_REQUEST)
-            if payout_method == 'bank_transfer' and not bank_code:
-                return Response({'error': 'Missing bank code for bank transfer withdrawal'}, status=status.HTTP_400_BAD_REQUEST)
-            if payout_method == 'mobile_money':
-                from django.conf import settings as dj_settings
-                codes = dj_settings.IVORYPAY_MOBILE_MONEY_CALLING_CODES.get(
-                    (fiat_currency or '').upper(), [])
-                number = str(account_number or '')
-                if not number.startswith('+') or (
-                        codes and not any(
-                            number[1:].startswith(c) for c in codes)):
-                    return Response({'error': 'Mobile money number country does not match the payout currency'}, status=status.HTTP_400_BAD_REQUEST)
+        asset = str(asset).strip().upper()
+        network = str(network or '').strip().upper()
+        address = str(address or '').strip()
+        if asset not in SUPPORTED_ASSETS:
+            return Response({'error': f'Unsupported asset: {asset}'}, status=status.HTTP_400_BAD_REQUEST)
+        if not network or network not in SUPPORTED_NETWORKS:
+            return Response({'error': f'Unsupported network: {network}'}, status=status.HTTP_400_BAD_REQUEST)
+        if not pair_supported(asset, network):
+            return Response({'error': f'{asset} withdrawals are not supported on {network}.'}, status=status.HTTP_400_BAD_REQUEST)
+        address_error = validate_address(network, address)
+        if address_error:
+            return Response({'error': address_error}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            amount = Decimal(str(amount_val))
-            if amount <= 0:
-                raise ValueError()
-        except Exception:
-            return Response({'error': 'Withdrawal amount must be greater than zero'}, status=status.HTTP_400_BAD_REQUEST)
+            amount = parse_amount(amount_val, asset)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Check existing withdrawal with this idempotency key
+        # Check existing withdrawal with this idempotency key; the
+        # same key with a different payload is a client bug, not a
+        # replay, and must not silently return the first request.
         existing = WithdrawalRequest.objects.filter(user_id=account.id, idempotency_key=idempotency_key).first()
         if existing:
+            if (existing.asset != asset or existing.amount != amount
+                    or (existing.address or '') != address
+                    or (existing.network or '') != network):
+                return Response(
+                    {'error': 'Idempotency key already used with a '
+                              'different withdrawal.'},
+                    status=status.HTTP_409_CONFLICT)
             return Response({
                 'message': 'Withdrawal request already submitted (idempotent).',
                 'withdrawalId': str(existing.withdrawal_uuid),
@@ -224,10 +260,10 @@ class WithdrawView(APIView):
                 req_obj = WithdrawalRequest.objects.create(
                     withdrawal_uuid=withdrawal_uuid,
                     user_id=account.id,
-                    asset=asset.upper(),
+                    asset=asset,
                     amount=amount,
-                    address=address or None,
-                    network=network or None,
+                    address=address,
+                    network=network,
                     payout_method=payout_method,
                     fiat_currency=(fiat_currency or '').upper() or None,
                     account_number=account_number or None,
@@ -256,7 +292,7 @@ class WithdrawView(APIView):
             }, status=status.HTTP_200_OK)
 
         except InsufficientFunds:
-            return Response({'error': f'Insufficient {asset.upper()} balance.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': f'Insufficient {asset} balance.'}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             logger.error(f"Withdrawal error: {e}")
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)

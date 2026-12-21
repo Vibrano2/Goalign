@@ -1,21 +1,30 @@
 """Manual deposit submission and admin validation API views."""
+from django.db import transaction
+from django.db.models import Q
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.audit.services import record_admin_action
 from apps.authentication.identity import require_own_account
 from apps.authentication.permissions import IsGoalignAdmin
+from apps.authentication.verification import step_up_error
 
 from .manual_deposits import (
-    SUPPORTED_ASSETS,
-    SUPPORTED_NETWORKS,
     approve_manual_deposit,
     create_manual_deposit,
+    get_all_deposit_channels,
     get_deposit_channels,
     reject_manual_deposit,
     serialize_manual_deposit,
 )
 from .models import DepositAddressConfig, ManualDeposit
+from .validation import (
+    SUPPORTED_ASSETS,
+    SUPPORTED_NETWORKS,
+    pair_supported,
+    validate_address,
+)
 
 
 class ManualDepositListCreateView(APIView):
@@ -48,30 +57,71 @@ class ManualDepositListCreateView(APIView):
 
 
 class AdminManualDepositListView(APIView):
-    """GET /api/admin/deposits/manual (admin only)."""
+    """GET /api/admin/deposits/manual?status=&search=&page=&page_size=
+    (admin only)."""
 
     permission_classes = [IsGoalignAdmin]
 
     def get(self, request):
-        qs = ManualDeposit.objects.select_related('account').order_by('-created_at')
+        qs = ManualDeposit.objects.select_related('account').order_by(
+            '-created_at', '-id')
         status_filter = request.query_params.get('status')
         if status_filter in ('pending', 'approved', 'rejected'):
             qs = qs.filter(status=status_filter)
+        search = (request.query_params.get('search') or '').strip()
+        if search:
+            qs = qs.filter(
+                Q(tx_reference__icontains=search)
+                | Q(destination_address__icontains=search)
+                | Q(account__email__icontains=search))
+        try:
+            page = max(1, int(request.query_params.get('page', 1)))
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = int(request.query_params.get('page_size', 50))
+        except (TypeError, ValueError):
+            page_size = 50
+        page_size = min(max(1, page_size), 100)
+        total = qs.count()
+        offset = (page - 1) * page_size
         return Response({
-            'deposits': [serialize_manual_deposit(d) for d in qs[:100]],
+            'deposits': [
+                serialize_manual_deposit(d)
+                for d in qs[offset:offset + page_size]],
+            'count': total,
+            'page': page,
+            'page_size': page_size,
+            'pages': max(1, -(-total // page_size)),
         })
 
 
 class AdminApproveManualDepositView(APIView):
-    """POST /api/admin/deposits/manual/<uuid>/approve (admin only)."""
+    """POST /api/admin/deposits/manual/<uuid>/approve (admin only).
+
+    Body must include ``verified_amount``: the amount the admin
+    confirmed on-chain (<= claimed). Crediting the claimed amount
+    as-is is no longer possible (audit H4).
+    """
 
     permission_classes = [IsGoalignAdmin]
 
     def post(self, request, deposit_id):
         admin_account, _ = require_own_account(request)
+        # Step-up: approving credits real balance; require TOTP when
+        # the admin has 2FA enabled (audit H1).
+        if admin_account is not None:
+            gate_error = step_up_error(request, admin_account)
+            if gate_error:
+                return gate_error
         note = request.data.get('admin_note') or request.data.get('note') or ''
+        verified_amount = (
+            request.data.get('verified_amount')
+            if request.data.get('verified_amount') is not None
+            else request.data.get('verifiedAmount'))
         dep, err, http_status = approve_manual_deposit(
-            deposit_id, admin_account, note=note, request=request)
+            deposit_id, admin_account, note=note, request=request,
+            verified_amount=verified_amount)
         if err:
             return Response({'error': err}, status=http_status)
         return Response({
@@ -98,18 +148,41 @@ class AdminRejectManualDepositView(APIView):
         }, status=http_status)
 
 
+def _admin_step_up(request):
+    """(admin_account, error_response) for sensitive admin actions."""
+    admin_account, _ = require_own_account(request)
+    if admin_account is not None:
+        gate_error = step_up_error(request, admin_account)
+        if gate_error:
+            return admin_account, gate_error
+    return admin_account, None
+
+
 class AdminDepositAddressConfigView(APIView):
-    """GET/POST /api/admin/deposit-addresses (admin only)."""
+    """GET/POST /api/admin/deposit-addresses (admin only).
+
+    Replacing the shared deposit address redirects all future
+    deposits, so POST requires: TOTP step-up (when 2FA enabled), an
+    allowlisted asset/network pair, a well-formed address for the
+    network, and ``confirm_address`` re-entered identically. Every
+    change is audit-logged with old -> new address (audit H5).
+    """
 
     permission_classes = [IsGoalignAdmin]
 
     def get(self, request):
-        return Response({'addresses': get_deposit_channels()})
+        return Response({'addresses': get_all_deposit_channels()})
 
     def post(self, request):
+        admin_account, gate_error = _admin_step_up(request)
+        if gate_error:
+            return gate_error
         asset = str(request.data.get('asset') or '').strip().upper()
         network = str(request.data.get('network') or '').strip().upper()
         address = str(request.data.get('address') or '').strip()
+        confirm = str(
+            request.data.get('confirm_address')
+            or request.data.get('confirmAddress') or '').strip()
         label = str(request.data.get('label') or '').strip()
         note = str(request.data.get('note') or '').strip()
 
@@ -117,19 +190,55 @@ class AdminDepositAddressConfigView(APIView):
             return Response({'error': f'Unsupported asset: {asset}'}, status=400)
         if network not in SUPPORTED_NETWORKS:
             return Response({'error': f'Unsupported network: {network}'}, status=400)
+        if not pair_supported(asset, network):
+            return Response(
+                {'error': f'{asset} deposits are not supported on {network}.'},
+                status=400)
         if not address:
             return Response({'error': 'Address is required.'}, status=400)
+        address_error = validate_address(network, address)
+        if address_error:
+            return Response({'error': address_error}, status=400)
+        if confirm != address:
+            return Response(
+                {'error': 'Re-enter the address in confirm_address to '
+                          'confirm this change.'},
+                status=400)
+        if len(label) > 100 or len(note) > 500:
+            return Response(
+                {'error': 'Label (max 100) or note (max 500) is too long.'},
+                status=400)
 
-        obj, created = DepositAddressConfig.objects.update_or_create(
-            asset=asset,
-            network=network,
-            defaults={
-                'address': address,
-                'label': label or f'{asset} ({network})',
-                'note': note,
-                'is_active': True,
-            },
-        )
+        with transaction.atomic():
+            existing = (
+                DepositAddressConfig.objects.select_for_update()
+                .filter(asset=asset, network=network).first())
+            old_address = existing.address if existing else None
+            was_active = existing.is_active if existing else None
+            obj, created = DepositAddressConfig.objects.update_or_create(
+                asset=asset,
+                network=network,
+                defaults={
+                    'address': address,
+                    'label': label or f'{asset} ({network})',
+                    'note': note,
+                    'is_active': True,
+                },
+            )
+            record_admin_action(
+                request=request,
+                action='DEPOSIT_ADDRESS_CHANGED',
+                target_type='deposit_address_config',
+                target_identifier=f'{asset}/{network}',
+                metadata={
+                    'asset': asset,
+                    'network': network,
+                    'created': created,
+                    'old_address': old_address,
+                    'new_address': address,
+                    'was_active': was_active,
+                },
+            )
         return Response({
             'message': 'Deposit address saved.',
             'address': {
@@ -142,3 +251,56 @@ class AdminDepositAddressConfigView(APIView):
                 'is_active': obj.is_active,
             },
         }, status=201 if created else 200)
+
+
+class AdminDepositAddressActiveView(APIView):
+    """POST /api/admin/deposit-addresses/<id>/deactivate|reactivate.
+
+    Deactivating stops new manual-deposit submissions for the pair
+    (existing pending deposits keep their address snapshot).
+    """
+
+    permission_classes = [IsGoalignAdmin]
+
+    def post(self, request, config_id, action):
+        if action not in ('deactivate', 'reactivate'):
+            return Response({'error': 'Invalid action'}, status=400)
+        admin_account, gate_error = _admin_step_up(request)
+        if gate_error:
+            return gate_error
+        with transaction.atomic():
+            obj = (
+                DepositAddressConfig.objects.select_for_update()
+                .filter(id=config_id).first())
+            if obj is None:
+                return Response(
+                    {'error': 'Deposit address not found.'}, status=404)
+            target_active = action == 'reactivate'
+            if obj.is_active != target_active:
+                obj.is_active = target_active
+                obj.save(update_fields=['is_active', 'updated_at'])
+                record_admin_action(
+                    request=request,
+                    action=(
+                        'DEPOSIT_ADDRESS_REACTIVATED' if target_active
+                        else 'DEPOSIT_ADDRESS_DEACTIVATED'),
+                    target_type='deposit_address_config',
+                    target_identifier=f'{obj.asset}/{obj.network}',
+                    metadata={
+                        'asset': obj.asset,
+                        'network': obj.network,
+                        'address': obj.address,
+                    },
+                )
+        return Response({
+            'message': f'Deposit address {action}d.',
+            'address': {
+                'id': obj.id,
+                'asset': obj.asset,
+                'network': obj.network,
+                'label': obj.label,
+                'address': obj.address,
+                'note': obj.note,
+                'is_active': obj.is_active,
+            },
+        })

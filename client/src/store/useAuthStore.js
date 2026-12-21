@@ -32,7 +32,10 @@ async function authRequest(path, body, fallbackError) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || data.detail || fallbackError);
+    const err = new Error(data.error || data.detail || fallbackError);
+    err.data = data;
+    err.totpRequired = Boolean(data.totp_required);
+    throw err;
   }
   return data;
 }
@@ -40,10 +43,12 @@ async function authRequest(path, body, fallbackError) {
 const useAuthStore = create((set) => ({
   user: null,
   loading: true,
-  login: async (email, password) => {
+  login: async (email, password, totpCode) => {
+    const body = { email, password };
+    if (totpCode) body.totp_code = totpCode;
     const data = await authRequest(
       '/api/auth/login',
-      { email, password },
+      body,
       'Failed to login'
     );
     setTokens(data);

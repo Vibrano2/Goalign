@@ -10,7 +10,8 @@ export default function ForgotPassword() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [devOtp, setDevOtp] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [totpRequired, setTotpRequired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -31,7 +32,6 @@ export default function ForgotPassword() {
         setError(data.error || 'Could not send reset code.');
       } else {
         setMessage(data.message || 'Reset code sent.');
-        if (data.dev_otp) setDevOtp(data.dev_otp);
         setStep(2);
       }
     } catch {
@@ -62,10 +62,12 @@ export default function ForgotPassword() {
           email: email.trim(),
           code: code.trim(),
           new_password: newPassword,
+          totp_code: totpCode.trim() || undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.totp_required) setTotpRequired(true);
         setError(data.error || 'Could not reset password.');
       } else {
         setMessage(data.message || 'Password reset successfully!');
@@ -104,12 +106,6 @@ export default function ForgotPassword() {
               {message}
             </div>
           )}
-          {devOtp && step === 2 && (
-            <div className="mb-4 bg-amber-50 border border-amber-200 rounded p-2.5 text-xs font-mono text-amber-900">
-              Dev Reset Code: <strong>{devOtp}</strong>
-            </div>
-          )}
-
           {step === 1 && (
             <form onSubmit={handleRequestCode} className="space-y-5">
               <div>
@@ -183,6 +179,23 @@ export default function ForgotPassword() {
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   className="mt-1 appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-secondary">
+                  Authenticator code {totpRequired ? '(required — 2FA is enabled)' : '(only if 2FA is enabled)'}
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  required={totpRequired}
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  placeholder="6-digit code"
+                  className="mt-1 appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm font-mono focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
                 />
               </div>
 

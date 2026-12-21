@@ -90,3 +90,133 @@ class WalletFinancialTests(TransactionTestCase):
                     status='unknown_state',
                     idempotency_key='wd2'
                 )
+
+
+# ---------------------------------------------------------------------
+# Audit v2 H7: single row-locked withdrawal path across surfaces,
+# txid format/uniqueness, fiat rail disabled, destination validation.
+# ---------------------------------------------------------------------
+from django.contrib.auth.models import Group
+from django.core.cache import cache
+from django.test import Client, TestCase
+from rest_framework.test import APIClient
+
+from apps.authentication.models import AccountSecurity, GoalignAccount
+from apps.ledger.models import LedgerTransaction
+
+TRON_ADDRESS = 'TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj'
+WD_PASSWORD = 'Str0ng!Passw0rd#42'
+
+
+class WithdrawalIntegrityTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.user = self._register('wd-user@example.com')
+        self.admin = self._register('wd-admin@example.com')
+        GoalignAccount.objects.filter(
+            id=self.admin['user']['id']).update(is_admin=True)
+        self.account_id = self.user['user']['id']
+        AccountSecurity.objects.update_or_create(
+            account_id=self.account_id,
+            defaults={'email_verified': True})
+        Balance.objects.update_or_create(
+            user_id=self.account_id, asset='USDT', account_type='spot',
+            defaults={'total': Decimal('1000'),
+                      'available': Decimal('1000'),
+                      'locked': Decimal('0')})
+
+    def _register(self, email):
+        response = self.client.post(
+            '/api/auth/register',
+            {'email': email, 'password': WD_PASSWORD}, format='json')
+        assert response.status_code == 201, response.data
+        return response.data
+
+    def _auth(self, tokens):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+
+    def _withdraw(self, **overrides):
+        self._auth(self.user)
+        body = {'asset': 'USDT', 'amount': '100',
+                'address': TRON_ADDRESS, 'network': 'TRC20'}
+        body.update(overrides)
+        return self.client.post('/api/wallet/withdraw', body, format='json')
+
+    def _admin_action(self, wd_uuid, action, **body):
+        self._auth(self.admin)
+        return self.client.post(
+            f'/api/admin/withdrawals/{wd_uuid}/{action}', body,
+            format='json')
+
+    def _django_admin_client(self):
+        staff = User.objects.create_user(
+            username='wd-django-admin', email='wd-django@example.com',
+            password=WD_PASSWORD, is_staff=True)
+        staff.groups.add(Group.objects.get_or_create(name='ADMIN')[0])
+        client = Client()
+        client.force_login(staff)
+        return client
+
+    def test_fiat_and_invalid_destination_rejected(self):
+        response = self._withdraw(
+            payout_method='mobile_money', fiat_currency='NGN',
+            account_number='+2348000000000')
+        self.assertEqual(response.status_code, 503, response.data)
+        self.assertEqual(
+            response.data.get('code'), 'payout_method_disabled')
+        # Pair not allowlisted / bad checksum address / NaN amount.
+        self.assertEqual(
+            self._withdraw(asset='BTC').status_code, 400)
+        self.assertEqual(
+            self._withdraw(address='T' + 'x' * 33).status_code, 400)
+        self.assertEqual(self._withdraw(amount='NaN').status_code, 400)
+        bal = Balance.objects.get(
+            user_id=self.account_id, asset='USDT', account_type='spot')
+        self.assertEqual(bal.available, Decimal('1000'))
+
+    def test_double_refund_across_surfaces_refunds_once(self):
+        wd_uuid = self._withdraw().data['withdrawalId']
+        bal = Balance.objects.get(
+            user_id=self.account_id, asset='USDT', account_type='spot')
+        self.assertEqual(bal.available, Decimal('900'))
+
+        # React admin rejects -> refund.
+        response = self._admin_action(wd_uuid, 'reject', reason='no')
+        self.assertEqual(response.status_code, 200, response.data)
+        # Django admin rejects again -> refused, no second refund.
+        self._django_admin_client().post('/admin/api/withdrawal-action/', {
+            'withdrawal_uuid': wd_uuid, 'action': 'reject',
+        })
+        # React approve after reject -> conflict, not paid + refunded.
+        response = self._admin_action(
+            wd_uuid, 'approve', provider_txid='d' * 64)
+        self.assertEqual(response.status_code, 409, response.data)
+
+        bal.refresh_from_db()
+        self.assertEqual(bal.available, Decimal('1000'))
+        self.assertEqual(
+            LedgerTransaction.objects.filter(
+                reference_id=f'WD_REFUND_{wd_uuid}').count(), 1)
+        wd = WithdrawalRequest.objects.get(withdrawal_uuid=wd_uuid)
+        self.assertEqual(wd.status, 'rejected')
+
+    def test_txid_format_and_reuse_across_withdrawals(self):
+        first = self._withdraw().data['withdrawalId']
+        second = self._withdraw(amount='50').data['withdrawalId']
+        # Malformed txid for TRC20.
+        self.assertEqual(
+            self._admin_action(
+                first, 'approve', provider_txid='0xreal-txid'
+            ).status_code, 400)
+        txid = 'e' * 64
+        self.assertEqual(
+            self._admin_action(
+                first, 'approve', provider_txid=txid).status_code, 200)
+        # Same txid (case/0x variant) cannot complete a second one.
+        response = self._admin_action(
+            second, 'approve', provider_txid='0x' + txid.upper())
+        self.assertEqual(response.status_code, 409, response.data)
+        wd = WithdrawalRequest.objects.get(withdrawal_uuid=second)
+        self.assertEqual(wd.status, 'pending')

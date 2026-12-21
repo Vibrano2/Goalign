@@ -1,3 +1,6 @@
+-- DEPRECATED (audit M1): do NOT apply on fresh installs. The columns
+-- below are now created by 02 and ensured by 09-ivorypay-removal.sql;
+-- the payment provider was removed. Kept for history only.
 -- =============================================================================
 -- GOALIGN IVORYPAY (IVB) MIGRATION
 -- Existing databases only: adds fiat/mobile-money payout destination
