@@ -8,6 +8,7 @@ import {
   X, RefreshCw, Lock, Zap, ExternalLink, Settings, Wallet
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+import SecurityVerificationPanel from '../components/SecurityVerificationPanel';
 
 export default function Profile() {
   const { user, profile, logout } = useAuthStore();
@@ -190,9 +191,17 @@ export default function Profile() {
                 {/* UID with copy button */}
                 <div className="inline-flex items-center gap-2 bg-[#131E3D] px-3 py-1 rounded-lg border border-slate-700/60 text-xs">
                   <span className="text-slate-400">UID:</span>
-                  <span className="font-mono font-bold text-slate-200">{user?.uid ? `${user.uid.slice(0, 12)}...` : 'N/A'}</span>
+                  <span className="font-mono font-bold text-slate-200">
+                    {user?.uid != null
+                      ? /^\d+$/.test(String(user.uid))
+                        ? String(198909 + Number(user.uid))
+                        : String(user.uid).length > 12
+                          ? `${String(user.uid).slice(0, 12)}...`
+                          : String(user.uid)
+                      : 'N/A'}
+                  </span>
                   <button 
-                    onClick={() => user?.uid && copyToClipboard(user.uid)}
+                    onClick={() => user?.uid != null && copyToClipboard(/^\d+$/.test(String(user.uid)) ? String(198909 + Number(user.uid)) : String(user.uid))}
                     className="text-slate-400 hover:text-white transition"
                     title="Copy full UID"
                   >
@@ -541,6 +550,9 @@ export default function Profile() {
       )}
 
       {/* Sign Out Confirmation Modal */}
+      <div className="max-w-4xl mx-auto mt-6">
+        <SecurityVerificationPanel dark />
+      </div>
       {isSignOutModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="bg-[#0D152D] rounded-2xl border border-slate-800 max-w-sm w-full p-6 shadow-2xl text-center">

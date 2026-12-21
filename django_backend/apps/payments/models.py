@@ -230,3 +230,67 @@ class IvorypayPermanentAddress(models.Model):
         db_table = 'ivorypay_permanent_addresses'
         unique_together = (('account', 'token', 'network', 'environment'),)
         indexes = [models.Index(fields=['address'])]
+
+
+class ManualDeposit(models.Model):
+    """User-submitted deposit awaiting manual admin verification.
+
+    When an admin approves, `credited` flips from False -> True exactly
+    once under a row lock inside a DB transaction, crediting the user's
+    spot balance via the internal ledger.
+    """
+
+    STATUSES = [
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    account = models.ForeignKey(
+        GoalignAccount, on_delete=models.RESTRICT, db_constraint=False,
+        related_name='manual_deposits',
+    )
+    asset = models.CharField(max_length=20, default='USDT')
+    network = models.CharField(max_length=50, default='TRC20')
+    amount = models.DecimalField(max_digits=30, decimal_places=8)
+    tx_reference = models.CharField(max_length=255)
+    proof_note = models.TextField(blank=True, default='')
+    status = models.CharField(max_length=20, choices=STATUSES, default='pending')
+    admin_note = models.TextField(blank=True, default='')
+    reviewed_by = models.CharField(max_length=255, blank=True, default='')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    credited = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'manual_deposits'
+        indexes = [
+            models.Index(fields=['account', '-created_at']),
+            models.Index(fields=['status', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f'manual {self.asset} {self.amount} {self.status}'
+
+
+class DepositAddressConfig(models.Model):
+    """Admin-managed deposit wallet addresses shown to users."""
+
+    id = models.BigAutoField(primary_key=True)
+    asset = models.CharField(max_length=20)
+    network = models.CharField(max_length=50)
+    label = models.CharField(max_length=100, blank=True, default='')
+    address = models.CharField(max_length=255)
+    note = models.TextField(blank=True, default='')
+    is_active = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'deposit_address_configs'
+        unique_together = (('asset', 'network'),)
+        ordering = ['asset', 'network']
+
+    def __str__(self):
+        return f'{self.asset} ({self.network})'

@@ -155,8 +155,6 @@ export default function Earn() {
         
         {/* Hero Header */}
         <div className="bg-[#0D152D] rounded-2xl p-6 md:p-8 border border-slate-800/80 shadow-2xl relative overflow-hidden">
-          <div className="absolute -right-20 -top-20 w-80 h-80 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
-
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 relative z-10">
             <div>
               <div className="flex items-center gap-3 mb-2">
@@ -200,8 +198,6 @@ export default function Earn() {
                   key={prod.asset}
                   className="bg-[#0D152D] rounded-2xl border border-slate-800 p-5 shadow-xl flex flex-col justify-between hover:border-slate-700 transition group relative overflow-hidden"
                 >
-                  <div className="absolute -right-6 -top-6 w-24 h-24 bg-emerald-500/5 rounded-full blur-xl group-hover:bg-emerald-500/10 transition"></div>
-
                   <div>
                     <div className="flex justify-between items-start mb-4">
                       <div className="flex items-center gap-3">
@@ -219,17 +215,17 @@ export default function Earn() {
                     </div>
 
                     <div className="bg-[#131E3D] rounded-xl p-4 border border-slate-800 mb-4">
-                      <div className="text-xs text-slate-400 mb-0.5">Annual Percentage Rate (APR)</div>
+                      <div className="text-xs font-medium text-slate-400 mb-0.5">APR</div>
                       <div className={`text-3xl font-black font-mono tracking-tight ${prod.color}`}>
                         {prod.apy.toFixed(2)}%
                       </div>
-                      <div className="text-[11px] text-slate-400 mt-1">Up to +5.0% bonus for fixed terms</div>
+                      <div className="text-[11px] text-slate-400 mt-1 whitespace-nowrap">Up to +5.0% fixed-term bonus</div>
                     </div>
 
                     <div className="space-y-1.5 text-xs text-slate-400 mb-5">
                       <div className="flex justify-between">
                         <span>Available in Spot:</span>
-                        <span className="font-mono font-bold text-white">{avail.toFixed(4)} {prod.asset}</span>
+                        <span className="font-mono font-bold text-white">{avail.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 4 })} {prod.asset}</span>
                       </div>
                       <div className="flex justify-between">
                         <span>Min. Deposit:</span>
@@ -243,7 +239,7 @@ export default function Earn() {
                       setSelectedProduct(prod);
                       setAmount('');
                     }}
-                    className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs tracking-wider uppercase transition shadow-lg shadow-emerald-500/10 flex items-center justify-center gap-2"
+                    className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs tracking-wider uppercase transition shadow-lg shadow-emerald-500/10 flex items-center justify-center gap-2"
                   >
                     Stake & Earn
                     <ArrowUpRight className="w-4 h-4" />
@@ -282,7 +278,7 @@ export default function Earn() {
                 <tbody className="divide-y divide-slate-800/60">
                   {subscriptions.length === 0 ? (
                     <tr>
-                      <td colSpan="6" className="py-12 text-center text-slate-500">
+                      <td colSpan="6" className="py-12 text-center text-slate-400">
                         No active staking vaults found. Select an asset above to start earning interest.
                       </td>
                     </tr>
@@ -427,7 +423,7 @@ export default function Earn() {
               <button
                 onClick={handleSubscribe}
                 disabled={isSubscribing}
-                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-sm tracking-wide transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2"
+                className="w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm tracking-wide transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2"
               >
                 {isSubscribing ? (
                   <>

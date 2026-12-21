@@ -1,0 +1,262 @@
+import React, { useEffect, useState } from 'react';
+import { API_BASE_URL } from '../utils/api';
+import { getAccessToken } from '../utils/authTokens.js';
+import useAuthStore from '../store/useAuthStore';
+
+const ASSET_DEFAULT_NETWORK = {
+  BTC: 'BTC',
+  ETH: 'ERC20',
+  SOL: 'SOL',
+  XRP: 'XRP',
+  USDC: 'ERC20',
+  USDT: 'TRC20',
+  PYUSD: 'ERC20',
+  DOGE: 'DOGE',
+  LINK: 'ERC20',
+  ADA: 'ADA',
+  LTC: 'LTC',
+  SHIB: 'ERC20',
+  TRX: 'TRC20',
+  BNB: 'BEP20',
+};
+
+export default function AdminManualDepositsPanel() {
+  const { user } = useAuthStore();
+  const [deposits, setDeposits] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [statusFilter, setStatusFilter] = useState('pending');
+  const [actingId, setActingId] = useState(null);
+  const [feedback, setFeedback] = useState('');
+  const [addresses, setAddresses] = useState([]);
+  const [addrAsset, setAddrAsset] = useState('USDT');
+  const [addrNetwork, setAddrNetwork] = useState('TRC20');
+  const [addrValue, setAddrValue] = useState('');
+  const [addrNote, setAddrNote] = useState('');
+
+  const loadAddresses = async () => {
+    const token = getAccessToken();
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/admin/deposit-addresses`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setAddresses(data.addresses || []);
+    } catch (err) {
+      console.error('Failed to load deposit addresses:', err);
+    }
+  };
+
+  const handleSaveAddress = async (e) => {
+    e.preventDefault();
+    if (!addrValue.trim()) return;
+    setFeedback('');
+    const token = getAccessToken();
+    const res = await fetch(`${API_BASE_URL}/api/admin/deposit-addresses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        asset: addrAsset,
+        network: addrNetwork,
+        address: addrValue.trim(),
+        note: addrNote.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setFeedback(data.error || 'Failed to save address.');
+    } else {
+      setFeedback(`Saved ${addrAsset} (${addrNetwork}) address.`);
+      setAddrValue('');
+      setAddrNote('');
+      loadAddresses();
+    }
+  };
+
+  const loadDeposits = async () => {
+    const token = getAccessToken();
+    if (!token) return;
+    setLoading(true);
+    try {
+      const q = statusFilter ? `?status=${statusFilter}` : '';
+      const res = await fetch(`${API_BASE_URL}/api/admin/deposits/manual${q}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setDeposits(data.deposits || []);
+    } catch (err) {
+      console.error('Failed to load admin manual deposits:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadDeposits();
+    loadAddresses();
+  }, [user?.uid, statusFilter]);
+
+  const handleAction = async (id, action) => {
+    const note = window.prompt(
+      action === 'approve'
+        ? 'Optional approval note:'
+        : 'Reason for rejection:'
+    );
+    if (note === null) return;
+    setActingId(id);
+    setFeedback('');
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/admin/deposits/manual/${id}/${action}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${getAccessToken()}`,
+          },
+          body: JSON.stringify({ admin_note: note }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback(data.error || `Failed to ${action} deposit.`);
+      } else {
+        setFeedback(data.message || `Deposit ${action}d.`);
+        loadDeposits();
+      }
+    } catch (err) {
+      setFeedback('Network error.');
+    } finally {
+      setActingId(null);
+    }
+  };
+
+  return (
+    <div className="bg-[#0D152D] border border-slate-800 rounded-2xl p-6 text-white mt-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div>
+          <h3 className="text-lg font-bold">Manual Deposit Approvals</h3>
+          <p className="text-xs text-slate-400">
+            Verify transaction hashes or bank receipts before crediting user balances.
+          </p>
+        </div>
+        <div className="flex gap-2 text-xs">
+          {['pending', 'approved', 'rejected', ''].map((st) => (
+            <button
+              key={st || 'all'}
+              onClick={() => setStatusFilter(st)}
+              className={`px-3 py-1.5 rounded-lg font-semibold border transition ${
+                statusFilter === st
+                  ? 'bg-[#00B4D8]/20 text-[#00B4D8] border-[#00B4D8]/40'
+                  : 'bg-[#131E3D] text-slate-300 border-slate-700 hover:text-white'
+              }`}
+            >
+              {st ? st.charAt(0).toUpperCase() + st.slice(1) : 'All'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <form onSubmit={handleSaveAddress} className="mb-6 p-4 rounded-xl bg-[#131E3D] border border-slate-700/60 grid grid-cols-1 md:grid-cols-4 gap-2 text-xs">
+        <select
+          value={addrAsset}
+          onChange={(e) => {
+            const nextAsset = e.target.value;
+            setAddrAsset(nextAsset);
+            if (ASSET_DEFAULT_NETWORK[nextAsset]) {
+              setAddrNetwork(ASSET_DEFAULT_NETWORK[nextAsset]);
+            }
+          }}
+          className="bg-[#0D152D] border border-slate-700 rounded-lg px-2 py-2 text-white"
+        >
+          {['BTC', 'ETH', 'SOL', 'XRP', 'USDC', 'USDT', 'PYUSD', 'DOGE', 'LINK', 'ADA', 'LTC', 'SHIB'].map((c) => (
+            <option key={c} value={c}>{c}</option>
+          ))}
+        </select>
+        <select value={addrNetwork} onChange={(e) => setAddrNetwork(e.target.value)} className="bg-[#0D152D] border border-slate-700 rounded-lg px-2 py-2 text-white">
+          {['BTC', 'ERC20', 'SOL', 'XRP', 'TRC20', 'BEP20', 'DOGE', 'ADA', 'LTC'].map((n) => (
+            <option key={n} value={n}>{n}</option>
+          ))}
+        </select>
+        <input value={addrValue} onChange={(e) => setAddrValue(e.target.value)} placeholder="Wallet address or bank info" className="bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2 text-white" />
+        <button type="submit" className="bg-[#00B4D8] text-slate-950 font-bold rounded-lg px-4 py-2 hover:opacity-90">
+          Save Address ({addresses.length})
+        </button>
+      </form>
+
+      {feedback && (
+        <div className="mb-3 text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
+          {feedback}
+        </div>
+      )}
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead>
+            <tr className="border-b border-slate-800 text-slate-400 uppercase">
+              <th className="py-2 pr-3">User</th>
+              <th className="py-2 pr-3">Asset / Net</th>
+              <th className="py-2 pr-3">Amount</th>
+              <th className="py-2 pr-3">Tx / Reference</th>
+              <th className="py-2 pr-3">Status</th>
+              <th className="py-2 text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/60">
+            {loading ? (
+              <tr>
+                <td colSpan="6" className="py-6 text-center text-slate-400">Loading...</td>
+              </tr>
+            ) : deposits.length === 0 ? (
+              <tr>
+                <td colSpan="6" className="py-6 text-center text-slate-400">No deposits found.</td>
+              </tr>
+            ) : (
+              deposits.map((d) => (
+                <tr key={d.id}>
+                  <td className="py-3 pr-3">
+                    <div className="font-semibold">{d.user_name || 'User'}</div>
+                    <div className="text-slate-400">{d.user_email}</div>
+                  </td>
+                  <td className="py-3 pr-3 font-mono">
+                    {d.asset} / {d.network}
+                  </td>
+                  <td className="py-3 pr-3 font-mono font-bold">{d.amount}</td>
+                  <td className="py-3 pr-3 font-mono text-slate-300 max-w-[180px] truncate" title={d.tx_reference}>
+                    {d.tx_reference}
+                  </td>
+                  <td className="py-3 pr-3 uppercase font-bold">{d.status}</td>
+                  <td className="py-3 text-right space-x-2 whitespace-nowrap">
+                    {d.status === 'pending' && (
+                      <>
+                        <button
+                          disabled={actingId === d.id}
+                          onClick={() => handleAction(d.id, 'approve')}
+                          className="px-3 py-1 rounded bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 disabled:opacity-50"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          disabled={actingId === d.id}
+                          onClick={() => handleAction(d.id, 'reject')}
+                          className="px-3 py-1 rounded bg-red-500/20 text-red-300 border border-red-500/40 font-bold hover:bg-red-500/30 disabled:opacity-50"
+                        >
+                          Reject
+                        </button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

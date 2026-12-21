@@ -1,31 +1,28 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { Eye, EyeOff } from 'lucide-react';
 import useAuthStore from '../store/useAuthStore';
 
-const Register = () => {
+const Login = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
-  const { register } = useAuthStore();
+  const { login } = useAuthStore();
 
-  const handleRegister = async (e) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
     setError('');
-    
-    if (password !== confirmPassword) {
-      return setError('Passwords do not match');
-    }
-    
     setLoading(true);
+    
     try {
-      await register(email, password);
-      
+      await login(email, password);
+
       navigate('/');
     } catch (err) {
-      setError(err.message || 'Failed to create an account');
+      setError(err.message || 'Failed to login');
     } finally {
       setLoading(false);
     }
@@ -35,19 +32,19 @@ const Register = () => {
     <div className="min-h-screen bg-background flex flex-col justify-center py-12 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
         <h2 className="mt-6 text-center text-3xl font-extrabold text-primary">
-          Create an account
+          Sign in to Goalign
         </h2>
         <p className="mt-2 text-center text-sm text-secondary">
           Or{' '}
-          <Link to="/login" className="font-medium text-accent hover:text-opacity-80 transition">
-            sign in to your existing account
+          <Link to="/register" className="font-medium text-accent hover:text-opacity-80 transition">
+            create a new account
           </Link>
         </p>
       </div>
 
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
         <div className="bg-white py-8 px-4 shadow sm:rounded-lg sm:px-10 border border-blue-50">
-          <form className="space-y-6" onSubmit={handleRegister}>
+          <form className="space-y-6" onSubmit={handleLogin}>
             {error && (
               <div className="bg-red-50 border-l-4 border-red-400 p-4">
                 <div className="flex">
@@ -77,29 +74,42 @@ const Register = () => {
               <label className="block text-sm font-medium text-secondary">
                 Password
               </label>
-              <div className="mt-1">
+              <div className="mt-1 relative">
                 <input
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="appearance-none block w-full px-3 py-2 pr-10 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-primary"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
             </div>
 
-            <div>
-              <label className="block text-sm font-medium text-secondary">
-                Confirm Password
-              </label>
-              <div className="mt-1">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center">
                 <input
-                  type="password"
-                  required
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  id="remember-me"
+                  name="remember-me"
+                  type="checkbox"
+                  className="h-4 w-4 text-accent focus:ring-accent border-gray-300 rounded"
                 />
+                <label htmlFor="remember-me" className="ml-2 block text-sm text-secondary">
+                  Remember me
+                </label>
+              </div>
+
+              <div className="text-sm">
+                <Link to="/forgot-password" className="font-medium text-accent hover:text-opacity-80 transition">
+                  Forgot your password?
+                </Link>
               </div>
             </div>
 
@@ -109,7 +119,7 @@ const Register = () => {
                 disabled={loading}
                 className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-primary bg-accent hover:bg-opacity-90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent transition disabled:opacity-50"
               >
-                {loading ? 'Creating account...' : 'Create account'}
+                {loading ? 'Signing in...' : 'Sign in'}
               </button>
             </div>
           </form>
@@ -119,4 +129,4 @@ const Register = () => {
   );
 };
 
-export default Register;
+export default Login;

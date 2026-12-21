@@ -3,33 +3,60 @@ import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import Navigation from './components/Navigation';
 import BottomNav from './components/BottomNav';
 import Footer from './components/Footer';
-import Home from './screens/Home';
-import Trade from './screens/Trade';
-import Futures from './screens/Futures';
-import Invest from './screens/Invest';
+import Home from './info/Home';
+import Trade from './trading/Trade';
+import Futures from './trading/Futures';
+import Invest from './earn/Invest';
 
-import VIP from './screens/VIP';
-import Wallet from './screens/Wallet';
-import Earn from './screens/Earn';
-import Profile from './screens/Profile';
-import Login from './screens/Login';
-import Register from './screens/Register';
-import Admin from './screens/Admin';
-import KYC from './screens/KYC';
-import Yields from './screens/Yields';
-import Options from './screens/Options';
-import CustomPlugin from './screens/CustomPlugin';
-import P2P from './screens/P2P';
-import CopyTrading from './screens/CopyTrading';
+import VIP from './account/VIP';
+import Wallet from './wallet/Wallet';
+import Earn from './earn/Earn';
+import Profile from './account/Profile';
+import Login from './auth/Login';
+import Register from './auth/Register';
+import ForgotPassword from './auth/ForgotPassword';
+import Admin from './admin/Admin';
+import KYC from './account/KYC';
+import Yields from './earn/Yields';
+import Options from './trading/Options';
+import CustomPlugin from './trading/CustomPlugin';
+import P2P from './trading/P2P';
+import CopyTrading from './trading/CopyTrading';
 import ProtectedRoute from './components/ProtectedRoute';
-import ComingSoon from './screens/ComingSoon';
-import About from './screens/About';
-import TermsOfService from './screens/TermsOfService';
-import PrivacyPolicy from './screens/PrivacyPolicy';
-import HelpCenter from './screens/HelpCenter';
+import ComingSoon from './info/ComingSoon';
+import About from './info/About';
+import TermsOfService from './legal/TermsOfService';
+import PrivacyPolicy from './legal/PrivacyPolicy';
+import HelpCenter from './info/HelpCenter';
 import ScrollToTop from './components/ScrollToTop';
 
+function isAdminSubdomain() {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  const configured = (import.meta.env.VITE_ADMIN_HOST || '').toLowerCase().trim();
+  if (configured && host === configured) return true;
+  return host === 'admin.goaling.us' || host.startsWith('admin.');
+}
+
 function App() {
+  if (isAdminSubdomain()) {
+    return (
+      <Router>
+        <ScrollToTop />
+        <div className="app-container min-h-screen bg-[#070B19] flex flex-col">
+          <main className="flex-1">
+            <Routes>
+              <Route path="/login" element={<Login />} />
+              <Route path="/forgot-password" element={<ForgotPassword />} />
+              <Route path="/" element={<ProtectedRoute requireAdmin><Admin /></ProtectedRoute>} />
+              <Route path="*" element={<ProtectedRoute requireAdmin><Admin /></ProtectedRoute>} />
+            </Routes>
+          </main>
+        </div>
+      </Router>
+    );
+  }
+
   return (
     <Router>
       <ScrollToTop />
@@ -48,7 +75,6 @@ function App() {
               <Route path="/wallet" element={<ProtectedRoute><Wallet /></ProtectedRoute>} />
               <Route path="/earn" element={<ProtectedRoute><Earn /></ProtectedRoute>} />
               <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
-              <Route path="/admin" element={<ProtectedRoute requireAdmin><Admin /></ProtectedRoute>} />
               <Route path="/kyc" element={<ProtectedRoute><KYC /></ProtectedRoute>} />
               <Route path="/yields" element={<ProtectedRoute><Yields /></ProtectedRoute>} />
               <Route path="/options" element={<ProtectedRoute><Options /></ProtectedRoute>} />
@@ -59,6 +85,7 @@ function App() {
               {/* Public Auth Routes */}
               <Route path="/login" element={<Login />} />
               <Route path="/register" element={<Register />} />
+              <Route path="/forgot-password" element={<ForgotPassword />} />
               
               {/* Static Pages */}
               <Route path="/about" element={<About />} />

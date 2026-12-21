@@ -7,6 +7,16 @@ from .views import (
     RegisterView,
     SyncUserView,
 )
+from .verification_views import (
+    ForgotPasswordView,
+    ResetPasswordView,
+    SecurityStatusView,
+    SendEmailOtpView,
+    TwoFactorDisableView,
+    TwoFactorEnableView,
+    TwoFactorSetupView,
+    VerifyEmailOtpView,
+)
 
 urlpatterns = [
     path('register', RegisterView.as_view(), name='auth_register'),
@@ -21,4 +31,20 @@ urlpatterns = [
     path('sync/', SyncUserView.as_view(), name='auth_sync_slash'),
     path('me', CurrentUserView.as_view(), name='auth_me'),
     path('me/', CurrentUserView.as_view(), name='auth_me_slash'),
+    path('security', SecurityStatusView.as_view(), name='auth_security'),
+    path('security/', SecurityStatusView.as_view(), name='auth_security_slash'),
+    path('email/send-otp', SendEmailOtpView.as_view(), name='auth_email_send_otp'),
+    path('email/send-otp/', SendEmailOtpView.as_view(), name='auth_email_send_otp_slash'),
+    path('email/verify-otp', VerifyEmailOtpView.as_view(), name='auth_email_verify_otp'),
+    path('email/verify-otp/', VerifyEmailOtpView.as_view(), name='auth_email_verify_otp_slash'),
+    path('2fa/setup', TwoFactorSetupView.as_view(), name='auth_2fa_setup'),
+    path('2fa/setup/', TwoFactorSetupView.as_view(), name='auth_2fa_setup_slash'),
+    path('2fa/enable', TwoFactorEnableView.as_view(), name='auth_2fa_enable'),
+    path('2fa/enable/', TwoFactorEnableView.as_view(), name='auth_2fa_enable_slash'),
+    path('2fa/disable', TwoFactorDisableView.as_view(), name='auth_2fa_disable'),
+    path('2fa/disable/', TwoFactorDisableView.as_view(), name='auth_2fa_disable_slash'),
+    path('password/forgot', ForgotPasswordView.as_view(), name='auth_password_forgot'),
+    path('password/forgot/', ForgotPasswordView.as_view(), name='auth_password_forgot_slash'),
+    path('password/reset', ResetPasswordView.as_view(), name='auth_password_reset'),
+    path('password/reset/', ResetPasswordView.as_view(), name='auth_password_reset_slash'),
 ]

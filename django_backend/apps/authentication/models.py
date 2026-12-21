@@ -44,3 +44,28 @@ class GoalignProfile(models.Model):
 
     def __str__(self):
         return f"{self.user.username} (account {self.account_id})"
+
+
+class AccountSecurity(models.Model):
+    """Email OTP verification and TOTP 2FA state for users and admins."""
+
+    account = models.OneToOneField(
+        GoalignAccount,
+        on_delete=models.CASCADE,
+        related_name='security',
+        db_constraint=False,
+    )
+    email_verified = models.BooleanField(default=False)
+    email_verified_at = models.DateTimeField(null=True, blank=True)
+    email_otp_code = models.CharField(max_length=6, blank=True, default='')
+    email_otp_expires_at = models.DateTimeField(null=True, blank=True)
+    totp_secret = models.CharField(max_length=64, blank=True, default='')
+    totp_enabled = models.BooleanField(default=False)
+    totp_enabled_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'account_security'
+
+    def __str__(self):
+        return f"security account={self.account_id} email={self.email_verified} 2fa={self.totp_enabled}"

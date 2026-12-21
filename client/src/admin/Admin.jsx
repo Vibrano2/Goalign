@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_BASE_URL } from '../utils/api';
+import AdminManualDepositsPanel from '../components/AdminManualDepositsPanel';
+import SecurityVerificationPanel from '../components/SecurityVerificationPanel';
 
 const FUND_ASSETS = ['USDT', 'BTC', 'ETH', 'SOL'];
 const AUDIT_ACTIONS = [
@@ -942,6 +944,10 @@ const Admin = () => {
           </div>
         </div>
       )}
+      <div className="container mx-auto max-w-6xl px-4 pb-12 space-y-6">
+        <SecurityVerificationPanel dark />
+        <AdminManualDepositsPanel />
+      </div>
     </div>
   );
 };

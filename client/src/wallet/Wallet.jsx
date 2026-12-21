@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import useAuthStore from '../store/useAuthStore';
 import { QRCodeSVG } from 'qrcode.react';
 import { API_BASE_URL } from '../utils/api';
+import ManualDepositPanel from '../components/ManualDepositPanel';
 
 const Wallet = () => {
   const { user } = useAuthStore();
@@ -1083,7 +1084,9 @@ const Wallet = () => {
                 </div>
                 <div>
                   <div className="font-bold text-primary truncate max-w-[150px]">{user?.displayName || 'User'}</div>
-                  <div className="text-xs text-secondary">UID: 84920391</div>
+                  <div className="text-xs text-secondary">
+                    UID: {user?.uid != null ? (/^\d+$/.test(String(user.uid)) ? String(198909 + Number(user.uid)) : String(user.uid)) : 'N/A'}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1108,7 +1111,7 @@ const Wallet = () => {
         {/* Main Content Area */}
         <div className="flex-1">
           {activeTab === 'Overview' && renderOverview()}
-          {activeTab === 'Deposit' && renderDeposit()}
+          {activeTab === 'Deposit' && <ManualDepositPanel />}
           {activeTab === 'Withdraw' && renderWithdraw()}
           {activeTab === 'Transfer' && renderTransfer()}
           {activeTab === 'Transaction History' && renderTransactionHistory()}

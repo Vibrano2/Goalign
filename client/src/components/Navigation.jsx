@@ -9,7 +9,10 @@ const Navigation = () => {
   const isAuthenticated = !!user;
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  const isActive = (path) => location.pathname === path ? 'text-accent border-b-2 border-accent' : 'text-white hover:text-accent transition-colors duration-300';
+  const isActive = (path) =>
+    location.pathname === path
+      ? 'text-[#00B4D8] bg-[#00B4D8]/15 px-2.5 py-1.5 rounded-lg font-semibold'
+      : 'text-slate-200 hover:text-white hover:bg-white/5 px-2.5 py-1.5 rounded-lg transition-colors duration-200';
 
   const handleLogout = async () => {
     try {
@@ -29,26 +32,26 @@ const Navigation = () => {
               <img src="/logo.svg" alt="Goalign" className="h-10 lg:h-12" />
             </Link>
             
-            <div className="hidden lg:flex items-center space-x-2 xl:space-x-4 text-[13px] xl:text-sm font-medium whitespace-nowrap overflow-hidden">
-              <Link to="/" className={`pb-1 ${isActive('/')}`}>Markets</Link>
-              <Link to="/trade" className={`pb-1 ${isActive('/trade')}`}>Trade</Link>
+            <div className="hidden lg:flex items-center space-x-2 xl:space-x-3 text-[13px] xl:text-sm font-medium whitespace-nowrap">
+              <Link to="/" className={isActive('/')}>Markets</Link>
+              <Link to="/trade" className={isActive('/trade')}>Trade</Link>
               
               {/* Labs Dropdown */}
               <div className="relative group py-1">
-                <button className="flex items-center text-white hover:text-accent transition-colors duration-300">
+                <button className="flex items-center text-slate-200 hover:text-white hover:bg-white/5 px-2.5 py-1.5 rounded-lg transition-colors duration-200">
                   Labs
                   <svg className="ml-1 w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7"></path></svg>
                 </button>
                 <div className="absolute left-0 mt-1 w-36 bg-[#001433] border border-blue-900 rounded-md shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-300 overflow-hidden">
-                  <Link to="/yields" className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${isActive('/yields').replace('pb-1', '')}`}>Yields</Link>
-                  <Link to="/options" className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${isActive('/options').replace('pb-1', '')}`}>Options</Link>
-                  <Link to="/plugin" className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${isActive('/plugin').replace('pb-1', '')}`}>Custom Plugin</Link>
+                  <Link to="/yields" className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${location.pathname === '/yields' ? 'text-[#00B4D8]' : 'text-white'}`}>Yields</Link>
+                  <Link to="/options" className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${location.pathname === '/options' ? 'text-[#00B4D8]' : 'text-white'}`}>Options</Link>
+                  <Link to="/plugin" className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${location.pathname === '/plugin' ? 'text-[#00B4D8]' : 'text-white'}`}>Custom Plugin</Link>
                 </div>
               </div>
 
-              <Link to="/futures" className={`pb-1 ${isActive('/futures')}`}>Derivatives</Link>
-              <Link to="/earn" className={`pb-1 ${isActive('/earn')}`}>Earn</Link>
-              <Link to="/wallet" className={`pb-1 ${isActive('/wallet')}`}>Wallet</Link>
+              <Link to="/futures" className={isActive('/futures')}>Derivatives</Link>
+              <Link to="/earn" className={isActive('/earn')}>Earn</Link>
+              <Link to="/wallet" className={isActive('/wallet')}>Wallet</Link>
             </div>
           </div>
 
