@@ -282,3 +282,154 @@ class ApiAuthorizationTests(TestCase):
                 format='json',
             )
         self.assertEqual(response.status_code, 403)
+
+
+class AdminDashboardApiTests(TestCase):
+    """Admin dashboard endpoints: stats, search/pagination, field keys."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.tokens = {}
+        self.accounts = {}
+        for name in ('a', 'b', 'admin'):
+            response = register(self.client, f'{name}@example.com')
+            self.assertEqual(response.status_code, 201, response.data)
+            self.tokens[name] = response.data['access']
+            self.accounts[name] = response.data['user']['id']
+        GoalignAccount.objects.filter(id=self.accounts['admin']).update(
+            is_admin=True
+        )
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {self.tokens['admin']}"
+        )
+
+    def test_group_admin_me_reports_effective_is_admin(self):
+        # ADMIN-group member whose account flag is false must still see
+        # is_admin=true in /me (frontend route guard) and pass the API.
+        group, _ = Group.objects.get_or_create(name='ADMIN')
+        user = User.objects.get(email='b@example.com')
+        user.groups.add(group)
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {self.tokens['b']}"
+        )
+        response = self.client.get('/api/auth/me')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['is_admin'])
+        self.assertEqual(self.client.get('/api/admin/users').status_code, 200)
+        # Non-admin stays false.
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {self.tokens['a']}"
+        )
+        self.assertFalse(self.client.get('/api/auth/me').data['is_admin'])
+
+    def test_admin_stats(self):
+        GoalignAccount.objects.filter(id=self.accounts['a']).update(
+            kyc_status='pending'
+        )
+        response = self.client.get('/api/admin/stats')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['total_users'], 3)
+        self.assertEqual(response.data['pending_kyc'], 1)
+        self.assertEqual(response.data['pending_withdrawals'], 0)
+
+    def test_admin_users_search_filter_pagination(self):
+        GoalignAccount.objects.filter(id=self.accounts['a']).update(
+            kyc_status='pending'
+        )
+        response = self.client.get('/api/admin/users?search=a@example')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(response.data['users'][0]['email'], 'a@example.com')
+        self.assertIn('balances', response.data['users'][0])
+
+        response = self.client.get('/api/admin/users?kyc_status=pending')
+        self.assertEqual(response.data['count'], 1)
+
+        response = self.client.get('/api/admin/users?page=2&page_size=2')
+        self.assertEqual(response.data['count'], 3)
+        self.assertEqual(response.data['pages'], 2)
+        self.assertEqual(len(response.data['users']), 1)
+
+        response = self.client.get('/api/admin/users?kyc_status=bogus')
+        self.assertEqual(response.status_code, 400)
+
+    def test_admin_vip_and_kyc_accept_frontend_keys(self):
+        target = self.accounts['a']
+        response = self.client.post(
+            f'/api/admin/user/{target}/vip', {'level': 3}, format='json'
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            GoalignAccount.objects.get(id=target).vip_level, 3
+        )
+        # Reject must reject (previously defaulted to 'verified').
+        response = self.client.post(
+            f'/api/admin/user/{target}/kyc', {'status': 'rejected'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            GoalignAccount.objects.get(id=target).kyc_status, 'rejected'
+        )
+        # Missing status is an error, never a silent approval.
+        response = self.client.post(
+            f'/api/admin/user/{target}/kyc', {}, format='json'
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            GoalignAccount.objects.get(id=target).kyc_status, 'rejected'
+        )
+
+    def test_admin_fund_rejects_unsupported_asset(self):
+        response = self.client.post(
+            f"/api/admin/user/{self.accounts['a']}/fund",
+            {'asset': 'DOGE', 'amount': '10'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_admin_withdrawals_filter_owner_and_txid(self):
+        from decimal import Decimal
+        from apps.wallets.models import WithdrawalRequest
+
+        wd = WithdrawalRequest.objects.create(
+            user_id=self.accounts['a'],
+            asset='USDT',
+            amount=Decimal('50'),
+            address='TExampleAddress',
+            network='TRC20',
+            status='pending',
+            idempotency_key='admin-test-wd-1',
+        )
+        response = self.client.get('/api/admin/withdrawals?status=pending')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['count'], 1)
+        self.assertEqual(
+            response.data['withdrawals'][0]['email'], 'a@example.com'
+        )
+        response = self.client.get('/api/admin/withdrawals?status=rejected')
+        self.assertEqual(response.data['count'], 0)
+
+        # Approve without a txid is refused (no fabricated txids).
+        response = self.client.post(
+            f'/api/admin/withdrawals/{wd.withdrawal_uuid}/approve',
+            {}, format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        wd.refresh_from_db()
+        self.assertEqual(wd.status, 'pending')
+        response = self.client.post(
+            f'/api/admin/withdrawals/{wd.withdrawal_uuid}/approve',
+            {'provider_txid': '0xreal-txid'}, format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        wd.refresh_from_db()
+        self.assertEqual(wd.status, 'completed')
+        self.assertEqual(wd.provider_txid, '0xreal-txid')
+        # Second action conflicts with a clear message.
+        response = self.client.post(
+            f'/api/admin/withdrawals/{wd.withdrawal_uuid}/reject',
+            {}, format='json',
+        )
+        self.assertEqual(response.status_code, 409)

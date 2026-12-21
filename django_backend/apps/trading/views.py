@@ -13,7 +13,7 @@ from apps.authentication.identity import require_own_account
 from apps.authentication.permissions import IsGoalignAdmin
 from apps.authentication.services import mock_finance_enabled
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 
 from apps.authentication.models import GoalignAccount
 from apps.wallets.models import Balance, WithdrawalRequest
@@ -1015,11 +1015,87 @@ class VIPUpgradeView(APIView):
 # ==============================================================================
 # BACKOFFICE ADMIN APIs
 # ==============================================================================
-class AdminUsersView(APIView):
+def _admin_page_params(request, default_size=25):
+    try:
+        page = max(1, int(request.query_params.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = int(request.query_params.get('page_size', default_size))
+    except (TypeError, ValueError):
+        page_size = default_size
+    return page, min(max(1, page_size), 100)
+
+
+def _paginate(qs, page, page_size):
+    total = qs.count()
+    offset = (page - 1) * page_size
+    return list(qs[offset:offset + page_size]), {
+        'count': total,
+        'page': page,
+        'page_size': page_size,
+        'pages': max(1, -(-total // page_size)),
+    }
+
+
+class AdminStatsView(APIView):
+    """GET /api/admin/stats — overview counts for the dashboard strip."""
+
     permission_classes = [IsGoalignAdmin]
 
     def get(self, request):
-        accounts = GoalignAccount.objects.all().order_by('-created_at')[:100]
+        return Response({
+            'total_users': GoalignAccount.objects.count(),
+            'pending_withdrawals': WithdrawalRequest.objects.filter(status='pending').count(),
+            'pending_kyc': GoalignAccount.objects.filter(kyc_status='pending').count(),
+            'total_withdrawals': WithdrawalRequest.objects.count(),
+        }, status=status.HTTP_200_OK)
+
+
+class AdminUsersView(APIView):
+    """GET /api/admin/users?search=&kyc_status=&sort=newest|oldest&page=&page_size=
+
+    Response keeps the legacy {'users': [...]} shape and adds
+    count/page/page_size/pages. Balances are spot-only; the KYC
+    application document is NOT inlined here (see
+    AdminKycApplicationView) to keep list payloads small.
+    """
+
+    permission_classes = [IsGoalignAdmin]
+
+    def get(self, request):
+        accounts = GoalignAccount.objects.all()
+        search = (request.query_params.get('search') or '').strip()
+        if search:
+            query = Q(email__icontains=search) | Q(display_name__icontains=search)
+            if search.isdigit():
+                query |= Q(id=int(search))
+            accounts = accounts.filter(query)
+        kyc_status = (request.query_params.get('kyc_status') or '').strip()
+        if kyc_status:
+            if kyc_status not in ('unverified', 'pending', 'verified', 'rejected'):
+                return Response({'error': 'Invalid KYC status'}, status=status.HTTP_400_BAD_REQUEST)
+            accounts = accounts.filter(kyc_status=kyc_status)
+        ordering = 'created_at' if request.query_params.get('sort') == 'oldest' else '-created_at'
+        accounts = accounts.order_by(ordering, '-id')
+
+        page, page_size = _admin_page_params(request)
+        page_accounts, meta = _paginate(accounts, page, page_size)
+
+        balances = {}
+        for b in Balance.objects.filter(
+            user_id__in=[a.id for a in page_accounts], account_type='spot'
+        ).order_by('asset'):
+            balances.setdefault(b.user_id, []).append({
+                'asset': b.asset,
+                'available': str(b.available),
+                'locked': str(b.locked),
+                'total': str(b.total),
+            })
+        kyc_ids = set(KYCApplication.objects.filter(
+            user_id__in=[a.id for a in page_accounts]
+        ).values_list('user_id', flat=True))
+
         data = [
             {
                 'id': a.id,
@@ -1028,23 +1104,70 @@ class AdminUsersView(APIView):
                 'vip_level': a.vip_level,
                 'is_admin': a.is_admin,
                 'kyc_status': a.kyc_status,
+                'has_kyc_application': a.id in kyc_ids,
+                'balances': balances.get(a.id, []),
                 'web3_eth_address': a.web3_eth_address,
                 'created_at': a.created_at.isoformat() if a.created_at else None
             }
-            for a in accounts
+            for a in page_accounts
         ]
-        return Response({'users': data}, status=status.HTTP_200_OK)
+        return Response({'users': data, **meta}, status=status.HTTP_200_OK)
+
+
+class AdminKycApplicationView(APIView):
+    """GET /api/admin/user/<id>/kyc-application
+
+    Full application incl. the base64 ID document, fetched on demand
+    when an admin opens the review modal (admin-only)."""
+
+    permission_classes = [IsGoalignAdmin]
+
+    def get(self, request, userId):
+        account = resolve_goalign_account(userId)
+        if not account:
+            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        application = KYCApplication.objects.filter(user_id=account.id).first()
+        if not application:
+            return Response({'kyc_application': None}, status=status.HTTP_200_OK)
+        return Response({'kyc_application': {
+            'full_name': application.full_name,
+            'date_of_birth': application.date_of_birth.isoformat() if application.date_of_birth else None,
+            'address': application.address,
+            'id_type': application.id_type,
+            'id_document_base64': application.id_document_base64,
+            'created_at': application.created_at.isoformat() if application.created_at else None,
+        }}, status=status.HTTP_200_OK)
 
 
 class AdminWithdrawalsView(APIView):
+    """GET /api/admin/withdrawals?status=&page=&page_size=
+
+    Legacy {'withdrawals': [...]} shape plus count/page metadata.
+    """
+
     permission_classes = [IsGoalignAdmin]
 
     def get(self, request):
-        wds = WithdrawalRequest.objects.all().order_by('-created_at')[:100]
+        wds = WithdrawalRequest.objects.all().order_by('-created_at', '-id')
+        status_filter = (request.query_params.get('status') or '').strip()
+        if status_filter and status_filter != 'all':
+            if status_filter not in ('pending', 'completed', 'rejected'):
+                return Response({'error': 'Invalid status'}, status=status.HTTP_400_BAD_REQUEST)
+            wds = wds.filter(status=status_filter)
+
+        page, page_size = _admin_page_params(request)
+        page_wds, meta = _paginate(wds, page, page_size)
+        owners = {
+            a.id: a for a in GoalignAccount.objects.filter(
+                id__in=[w.user_id for w in page_wds]
+            )
+        }
         data = [
             {
                 'withdrawal_uuid': str(w.withdrawal_uuid),
                 'user_id': w.user_id,
+                'email': owners[w.user_id].email if w.user_id in owners else None,
+                'display_name': owners[w.user_id].display_name if w.user_id in owners else None,
                 'asset': w.asset,
                 'amount': str(w.amount),
                 'address': w.address,
@@ -1053,9 +1176,9 @@ class AdminWithdrawalsView(APIView):
                 'provider_txid': w.provider_txid,
                 'created_at': w.created_at.isoformat() if w.created_at else None
             }
-            for w in wds
+            for w in page_wds
         ]
-        return Response({'withdrawals': data}, status=status.HTTP_200_OK)
+        return Response({'withdrawals': data, **meta}, status=status.HTTP_200_OK)
 
 
 class AdminWithdrawalActionView(APIView):
@@ -1080,8 +1203,21 @@ class AdminWithdrawalActionView(APIView):
                 )
 
             if action == 'approve':
+                # A real provider txid is required to complete a
+                # withdrawal (also enforced by a DB trigger); the old
+                # code fabricated one, which defeated that check.
+                provider_txid = str(
+                    request.data.get('provider_txid')
+                    or request.data.get('providerTxid')
+                    or ''
+                ).strip()
+                if not provider_txid:
+                    return Response(
+                        {'error': 'Provider transaction ID is required to approve a withdrawal.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
                 wd.status = 'completed'
-                wd.provider_txid = f"tx_{uuid[:16]}"
+                wd.provider_txid = provider_txid
                 wd.save(update_fields=['status', 'provider_txid', 'updated_at'])
                 return Response({'message': 'Withdrawal approved', 'status': 'completed'}, status=status.HTTP_200_OK)
 
@@ -1103,6 +1239,10 @@ class AdminWithdrawalActionView(APIView):
             return Response({'message': 'Withdrawal rejected and funds refunded to user spot wallet', 'status': 'rejected'}, status=status.HTTP_200_OK)
 
 
+# Assets the wallet UI supports; admin funding is limited to these.
+ADMIN_FUND_ASSETS = ('USDT', 'BTC', 'ETH', 'SOL')
+
+
 class AdminFundUserView(APIView):
     permission_classes = [IsGoalignAdmin]
 
@@ -1112,6 +1252,11 @@ class AdminFundUserView(APIView):
             return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         asset = str(request.data.get('asset', 'USDT')).upper()
+        if asset not in ADMIN_FUND_ASSETS:
+            return Response(
+                {'error': f"Unsupported asset. Choose one of: {', '.join(ADMIN_FUND_ASSETS)}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             amount = Decimal(str(request.data.get('amount', '1000')))
             if amount <= 0 or amount.is_nan() or amount.is_infinite():
@@ -1140,21 +1285,26 @@ class AdminUserUpdateView(APIView):
             return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         if field == 'vip':
+            # Accept both 'vip_level' and the legacy frontend key 'level'.
+            raw_level = request.data.get('vip_level', request.data.get('level'))
             try:
-                vip_level = int(request.data.get('vip_level', 0))
+                vip_level = int(raw_level)
             except (TypeError, ValueError):
                 return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
             if not 0 <= vip_level <= 5:
                 return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
             account.vip_level = vip_level
             account.save(update_fields=['vip_level', 'updated_at'])
-            return Response({'message': f'VIP updated to {account.vip_level}'}, status=status.HTTP_200_OK)
+            return Response({'message': f'VIP updated to {account.vip_level}', 'vip_level': account.vip_level}, status=status.HTTP_200_OK)
         elif field == 'kyc':
-            kyc_status = request.data.get('kyc_status', 'verified')
+            # Accept both 'kyc_status' and the legacy frontend key
+            # 'status'; no silent default (a missing status used to
+            # default to 'verified', approving rejected applications).
+            kyc_status = request.data.get('kyc_status', request.data.get('status'))
             if kyc_status not in ('unverified', 'pending', 'verified', 'rejected'):
                 return Response({'error': 'Invalid KYC status'}, status=status.HTTP_400_BAD_REQUEST)
             account.kyc_status = kyc_status
             account.save(update_fields=['kyc_status', 'updated_at'])
-            return Response({'message': f'KYC status updated to {account.kyc_status}'}, status=status.HTTP_200_OK)
+            return Response({'message': f'KYC status updated to {account.kyc_status}', 'kyc_status': account.kyc_status}, status=status.HTTP_200_OK)
 
         return Response({'error': 'Invalid field'}, status=status.HTTP_400_BAD_REQUEST)

@@ -24,6 +24,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from apps.authentication.identity import get_request_account
+from apps.authentication.permissions import is_effective_admin
 from apps.authentication.models import GoalignAccount, GoalignProfile
 from apps.authentication.services import ensure_starter_balances
 
@@ -37,14 +38,14 @@ class AuthRateThrottle(AnonRateThrottle):
     scope = 'auth'
 
 
-def _account_payload(account):
+def _account_payload(account, user=None):
     return {
         'id': account.id,
         'legacy_uid': account.legacy_uid,
         'email': account.email,
         'display_name': account.display_name,
         'vip_level': account.vip_level,
-        'is_admin': account.is_admin,
+        'is_admin': is_effective_admin(user, account) if user else account.is_admin,
         'kyc_status': account.kyc_status,
         'web3_eth_address': account.web3_eth_address,
         'web3_sol_address': account.web3_sol_address,
@@ -56,7 +57,7 @@ def _token_payload(user, account):
     return {
         'access': str(refresh.access_token),
         'refresh': str(refresh),
-        'user': _account_payload(account),
+        'user': _account_payload(account, user),
     }
 
 
@@ -275,4 +276,4 @@ class CurrentUserView(APIView):
                 {'error': 'Authentication required.'},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
-        return Response(_account_payload(account), status=status.HTTP_200_OK)
+        return Response(_account_payload(account, request.user), status=status.HTTP_200_OK)

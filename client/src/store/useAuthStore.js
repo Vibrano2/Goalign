@@ -18,6 +18,9 @@ function normalizeUser(account) {
     dbId: account.id,
     displayName:
       account.display_name || account.email?.split('@')[0] || 'Trader',
+    // Effective admin status from the backend (ADMIN/SUPERADMIN group
+    // or account flag); used by the /admin route guard.
+    isAdmin: Boolean(account.is_admin),
   };
 }
 

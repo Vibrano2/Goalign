@@ -9,7 +9,9 @@ from .views import (
     InvestQuantifyPlansView, InvestQuantifyBuyView, InvestPledgesView, InvestPledgeView, InvestRedeemView,
     KYCStatusView, KYCRequestView,
     VIPStatusView, VIPUpgradeView,
-    AdminUsersView, AdminWithdrawalsView, AdminWithdrawalActionView, AdminFundUserView, AdminUserUpdateView
+    AdminStatsView,
+    AdminUsersView,
+    AdminKycApplicationView, AdminWithdrawalsView, AdminWithdrawalActionView, AdminFundUserView, AdminUserUpdateView
 )
 
 urlpatterns = [
@@ -88,6 +90,8 @@ urlpatterns = [
     path('vip/upgrade/', VIPUpgradeView.as_view(), name='vip_upgrade_slash'),
 
     # Admin Backoffice
+    path('admin/stats', AdminStatsView.as_view(), name='admin_stats'),
+    path('admin/stats/', AdminStatsView.as_view(), name='admin_stats_slash'),
     path('admin/users', AdminUsersView.as_view(), name='admin_users'),
     path('admin/users/', AdminUsersView.as_view(), name='admin_users_slash'),
     path('admin/withdrawals', AdminWithdrawalsView.as_view(), name='admin_withdrawals'),
@@ -96,6 +100,8 @@ urlpatterns = [
     path('admin/withdrawals/<str:uuid>/<str:action>/', AdminWithdrawalActionView.as_view(), name='admin_withdrawal_action_slash'),
     path('admin/user/<str:userId>/fund', AdminFundUserView.as_view(), name='admin_fund_user'),
     path('admin/user/<str:userId>/fund/', AdminFundUserView.as_view(), name='admin_fund_user_slash'),
+    path('admin/user/<str:userId>/kyc-application', AdminKycApplicationView.as_view(), name='admin_kyc_application'),
+    path('admin/user/<str:userId>/kyc-application/', AdminKycApplicationView.as_view(), name='admin_kyc_application_slash'),
     path('admin/user/<str:userId>/<str:field>', AdminUserUpdateView.as_view(), name='admin_user_update'),
     path('admin/user/<str:userId>/<str:field>/', AdminUserUpdateView.as_view(), name='admin_user_update_slash'),
 ]

@@ -1,223 +1,289 @@
-import React, { useState, useEffect } from 'react';
-import useAuthStore from '../store/useAuthStore';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_BASE_URL } from '../utils/api';
 
+const FUND_ASSETS = ['USDT', 'BTC', 'ETH', 'SOL'];
+const PAGE_SIZE = 25;
+
+async function adminFetch(path, options = {}) {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const message =
+      res.status === 403
+        ? 'Admin access required. Your account does not have the ADMIN role.'
+        : data.error || data.detail || `Request failed (${res.status})`;
+    throw new Error(message);
+  }
+  return data;
+}
+
+const SkeletonRows = ({ cols }) => (
+  <>
+    {[0, 1, 2, 3, 4].map((i) => (
+      <tr key={i} className="animate-pulse">
+        {Array.from({ length: cols }).map((_, j) => (
+          <td key={j} className="px-6 py-4">
+            <div className="h-4 bg-blue-50 rounded w-3/4" />
+          </td>
+        ))}
+      </tr>
+    ))}
+  </>
+);
+
+const Pager = ({ page, pages, count, onPage }) => (
+  <div className="flex items-center justify-between px-4 py-3 border-t border-blue-50 text-sm">
+    <span className="text-secondary">
+      {count} total · page {page} of {pages}
+    </span>
+    <div className="space-x-2">
+      <button
+        onClick={() => onPage(page - 1)}
+        disabled={page <= 1}
+        className="px-3 py-1.5 rounded-lg font-bold bg-blue-50 text-accent hover:bg-blue-100 disabled:opacity-40"
+      >
+        ← Prev
+      </button>
+      <button
+        onClick={() => onPage(page + 1)}
+        disabled={page >= pages}
+        className="px-3 py-1.5 rounded-lg font-bold bg-blue-50 text-accent hover:bg-blue-100 disabled:opacity-40"
+      >
+        Next →
+      </button>
+    </div>
+  </div>
+);
+
 const Admin = () => {
-  const { user } = useAuthStore();
-  const navigate = useNavigate();
   const [adminTab, setAdminTab] = useState('users');
-  const [users, setUsers] = useState([]);
-  const [withdrawals, setWithdrawals] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [syncingDeposits, setSyncingDeposits] = useState(false);
+  const [stats, setStats] = useState(null);
+  const [toast, setToast] = useState(null);
   const [error, setError] = useState('');
+  const toastTimer = useRef(null);
 
-  // Funding modal state
-  const [fundModal, setFundModal] = useState({ open: false, userId: null, asset: 'USDT', amount: '' });
+  const showToast = useCallback((message, kind = 'success') => {
+    setToast({ message, kind });
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 4000);
+  }, []);
 
-  // KYC review modal state
-  const [kycModal, setKycModal] = useState({ open: false, user: null });
+  // Users tab
+  const [users, setUsers] = useState([]);
+  const [usersMeta, setUsersMeta] = useState({ count: 0, page: 1, pages: 1 });
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [kycFilter, setKycFilter] = useState('');
+  const [sort, setSort] = useState('newest');
+  const [usersPage, setUsersPage] = useState(1);
+  const [updatingVipId, setUpdatingVipId] = useState(null);
 
-  const fetchWithdrawals = async () => {
-    if (!user) return;
+  // Withdrawals tab
+  const [withdrawals, setWithdrawals] = useState([]);
+  const [wdMeta, setWdMeta] = useState({ count: 0, page: 1, pages: 1 });
+  const [wdLoading, setWdLoading] = useState(true);
+  const [wdStatus, setWdStatus] = useState('pending');
+  const [wdPage, setWdPage] = useState(1);
+  const [actingUuid, setActingUuid] = useState(null);
+  const [confirm, setConfirm] = useState(null); // {withdrawal, action, input}
+
+  // Modals
+  const [fundModal, setFundModal] = useState({
+    open: false, userId: null, email: '', asset: 'USDT', amount: '', busy: false, error: '',
+  });
+  const [kycModal, setKycModal] = useState({
+    open: false, user: null, application: undefined, busy: false,
+  });
+
+  const fetchStats = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/withdrawals`, {
-        headers: { 'x-user-id': user.uid }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.withdrawals) setWithdrawals(data.withdrawals);
-      }
-    } catch (err) {
-      console.error('Failed to fetch admin withdrawals', err);
+      setStats(await adminFetch('/api/admin/stats'));
+    } catch {
+      // Stats strip is best-effort; tab errors surface separately.
     }
-  };
+  }, []);
 
+  const fetchUsers = useCallback(async () => {
+    setUsersLoading(true);
+    try {
+      const params = new URLSearchParams({
+        page: usersPage, page_size: PAGE_SIZE, sort,
+      });
+      if (search.trim()) params.set('search', search.trim());
+      if (kycFilter) params.set('kyc_status', kycFilter);
+      const data = await adminFetch(`/api/admin/users?${params}`);
+      setUsers(data.users || []);
+      setUsersMeta({ count: data.count ?? 0, page: data.page ?? 1, pages: data.pages ?? 1 });
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setUsersLoading(false);
+    }
+  }, [usersPage, search, kycFilter, sort]);
+
+  const fetchWithdrawals = useCallback(async () => {
+    setWdLoading(true);
+    try {
+      const params = new URLSearchParams({ page: wdPage, page_size: PAGE_SIZE });
+      if (wdStatus !== 'all') params.set('status', wdStatus);
+      const data = await adminFetch(`/api/admin/withdrawals?${params}`);
+      setWithdrawals(data.withdrawals || []);
+      setWdMeta({ count: data.count ?? 0, page: data.page ?? 1, pages: data.pages ?? 1 });
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setWdLoading(false);
+    }
+  }, [wdPage, wdStatus]);
+
+  useEffect(() => { fetchStats(); }, [fetchStats]);
   useEffect(() => {
-    if (!user) {
-      navigate('/login');
-      return;
-    }
+    const t = setTimeout(fetchUsers, search ? 350 : 0);
+    return () => clearTimeout(t);
+  }, [fetchUsers, search]);
+  useEffect(() => { fetchWithdrawals(); }, [fetchWithdrawals]);
 
-    const fetchAdminData = async () => {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/admin/users`, {
-          headers: { 'x-user-id': user.uid }
-        });
-
-        if (res.status === 403 || res.status === 401) {
-          navigate('/');
-          return;
-        }
-
-        const data = await res.json();
-        if (data.users) {
-          setUsers(data.users);
-        } else {
-          setError('Failed to load users');
-        }
-      } catch (err) {
-        setError('Network error checking admin status');
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchAdminData();
-    fetchWithdrawals();
-  }, [user, navigate]);
-
-  const handleApproveWithdrawal = async (uuid) => {
-    const txid = prompt('Enter provider transaction hash (optional, leave blank to auto-generate/dispatch):');
-    if (txid === null) return;
-
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/withdrawals/${uuid}/approve`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': user.uid
-        },
-        body: JSON.stringify({ providerTxid: txid.trim() || undefined, dispatchBybit: false })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        alert('Withdrawal approved successfully!');
-        fetchWithdrawals();
-      } else {
-        alert(`Failed to approve: ${data.error}`);
-      }
-    } catch (err) {
-      alert('Network error approving withdrawal');
-    }
-  };
-
-  const handleRejectWithdrawal = async (uuid) => {
-    const reason = prompt('Enter rejection reason (funds will be refunded to user):', 'Compliance policy check failed');
-    if (reason === null) return;
-
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/withdrawals/${uuid}/reject`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': user.uid
-        },
-        body: JSON.stringify({ reason })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        alert('Withdrawal rejected and funds refunded to user spot balance!');
-        fetchWithdrawals();
-      } else {
-        alert(`Failed to reject: ${data.error}`);
-      }
-    } catch (err) {
-      alert('Network error rejecting withdrawal');
-    }
-  };
-
-  const handleSyncDeposits = async () => {
-    setSyncingDeposits(true);
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/deposits/sync`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': user.uid
-        },
-        body: JSON.stringify({ coin: 'USDT' })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        alert(`Deposit sync completed! ${data.result?.synced || 0} newly credited deposits.`);
-      } else {
-        alert(`Deposit sync failed: ${data.error}`);
-      }
-    } catch (err) {
-      alert('Network error syncing deposits');
-    }
-    setSyncingDeposits(false);
-  };
+  const refreshAll = () => { fetchStats(); fetchUsers(); fetchWithdrawals(); };
 
   const handleUpdateVip = async (internalId, newLevel) => {
+    setUpdatingVipId(internalId);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/user/${internalId}/vip`, {
+      await adminFetch(`/api/admin/user/${internalId}/vip`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': user.uid
-        },
-        body: JSON.stringify({ level: parseInt(newLevel) })
+        body: JSON.stringify({ vip_level: parseInt(newLevel, 10) }),
       });
-      if (res.ok) {
-        setUsers(users.map(u => u.id === internalId ? { ...u, vip_level: parseInt(newLevel) } : u));
-      } else {
-        alert('Failed to update VIP');
-      }
+      setUsers((prev) => prev.map((u) => (
+        u.id === internalId ? { ...u, vip_level: parseInt(newLevel, 10) } : u
+      )));
+      showToast(`VIP level updated to ${newLevel}.`);
     } catch (err) {
-      alert('Error updating VIP');
+      showToast(err.message, 'error');
+      fetchUsers();
+    } finally {
+      setUpdatingVipId(null);
     }
   };
 
-  const handleUpdateKyc = async (internalId, status) => {
+  const openKycReview = async (u) => {
+    setKycModal({ open: true, user: u, application: undefined, busy: false });
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/user/${internalId}/kyc`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': user.uid
-        },
-        body: JSON.stringify({ status })
-      });
-      if (res.ok) {
-        setUsers(users.map(u => u.id === internalId ? { ...u, kyc_status: status } : u));
-      } else {
-        alert('Failed to update KYC status');
-      }
+      const data = await adminFetch(`/api/admin/user/${u.id}/kyc-application`);
+      setKycModal((m) => ({ ...m, application: data.kyc_application }));
     } catch (err) {
-      alert('Error updating KYC status');
-    } finally {
-      if (kycModal.open) {
-        setKycModal({ open: false, user: null });
-      }
+      setKycModal((m) => ({ ...m, application: null }));
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleUpdateKyc = async (status) => {
+    const target = kycModal.user;
+    if (!target) return;
+    setKycModal((m) => ({ ...m, busy: true }));
+    try {
+      await adminFetch(`/api/admin/user/${target.id}/kyc`, {
+        method: 'POST',
+        body: JSON.stringify({ kyc_status: status }),
+      });
+      setUsers((prev) => prev.map((u) => (
+        u.id === target.id ? { ...u, kyc_status: status } : u
+      )));
+      setKycModal({ open: false, user: null, application: undefined, busy: false });
+      showToast(status === 'verified' ? 'KYC approved.' : 'KYC rejected.');
+      fetchStats();
+    } catch (err) {
+      setKycModal((m) => ({ ...m, busy: false }));
+      showToast(err.message, 'error');
     }
   };
 
   const handleFundUser = async () => {
+    const amount = parseFloat(fundModal.amount);
+    if (!fundModal.amount || Number.isNaN(amount) || amount <= 0) {
+      setFundModal((m) => ({ ...m, error: 'Enter an amount greater than zero.' }));
+      return;
+    }
+    setFundModal((m) => ({ ...m, busy: true, error: '' }));
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/user/${fundModal.userId}/fund`, {
+      const data = await adminFetch(`/api/admin/user/${fundModal.userId}/fund`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': user.uid
-        },
-        body: JSON.stringify({ asset: fundModal.asset, amount: fundModal.amount })
+        body: JSON.stringify({ asset: fundModal.asset, amount: fundModal.amount }),
       });
-
-      if (res.ok) {
-        alert('Funds successfully added!');
-        setFundModal({ open: false, userId: null, asset: 'USDT', amount: '' });
-        // Refresh users to get new balances
-        window.location.reload();
-      } else {
-        alert('Failed to add funds');
-      }
+      setFundModal({ open: false, userId: null, email: '', asset: 'USDT', amount: '', busy: false, error: '' });
+      showToast(data.message || 'Funds added.');
+      fetchUsers();
     } catch (err) {
-      alert('Network error adding funds');
+      setFundModal((m) => ({ ...m, busy: false, error: err.message }));
     }
   };
 
-  if (loading) return <div className="min-h-screen bg-[#03045E] flex items-center justify-center text-white">Authenticating Admin...</div>;
-  if (error) return <div className="min-h-screen bg-[#03045E] flex items-center justify-center text-red-500">{error}</div>;
+  const handleWithdrawalAction = async () => {
+    if (!confirm) return;
+    const { withdrawal, action, input } = confirm;
+    if (action === 'approve' && !input.trim()) {
+      showToast('Provider transaction ID is required to approve.', 'error');
+      return;
+    }
+    setActingUuid(withdrawal.withdrawal_uuid);
+    try {
+      const body = action === 'approve'
+        ? { provider_txid: input.trim() }
+        : { reason: input.trim() };
+      const data = await adminFetch(
+        `/api/admin/withdrawals/${withdrawal.withdrawal_uuid}/${action}`,
+        { method: 'POST', body: JSON.stringify(body) },
+      );
+      setConfirm(null);
+      showToast(data.message || `Withdrawal ${action}d.`);
+      fetchWithdrawals();
+      fetchStats();
+    } catch (err) {
+      // e.g. 409 already processed by another admin.
+      showToast(err.message, 'error');
+      setConfirm(null);
+      fetchWithdrawals();
+      fetchStats();
+    } finally {
+      setActingUuid(null);
+    }
+  };
+
+  const pendingWithdrawals = stats?.pending_withdrawals ?? 0;
 
   return (
     <div className="min-h-screen bg-background text-primary">
+      {toast && (
+        <div
+          className={`fixed top-4 right-4 z-[60] px-4 py-3 rounded-xl shadow-lg font-bold text-sm text-white ${
+            toast.kind === 'error' ? 'bg-red-600' : 'bg-emerald-600'
+          }`}
+          role="status"
+        >
+          {toast.message}
+        </div>
+      )}
+
       <div className="bg-[#03045E] text-white py-12 px-4">
         <div className="container mx-auto max-w-6xl">
           <h1 className="text-3xl font-extrabold tracking-tight mb-2">Platform Admin Dashboard</h1>
           <p className="text-blue-200">Manage users, adjust VIP tiers, settle withdrawals, and oversee platform liquidity.</p>
+
+          <div className="grid grid-cols-3 gap-3 mt-6 max-w-xl">
+            {[
+              ['Total users', stats?.total_users],
+              ['Pending withdrawals', stats?.pending_withdrawals],
+              ['Pending KYC', stats?.pending_kyc],
+            ].map(([label, value]) => (
+              <div key={label} className="bg-blue-800/60 rounded-xl px-4 py-3">
+                <div className="text-2xl font-black">{value ?? '—'}</div>
+                <div className="text-xs text-blue-200 font-bold uppercase tracking-wide">{label}</div>
+              </div>
+            ))}
+          </div>
 
           <div className="flex flex-wrap items-center gap-3 mt-6">
             <button
@@ -226,7 +292,7 @@ const Admin = () => {
                 adminTab === 'users' ? 'bg-white text-primary shadow' : 'bg-blue-800/60 text-blue-100 hover:bg-blue-800'
               }`}
             >
-              Registered Users ({users.length})
+              Registered Users ({stats?.total_users ?? usersMeta.count})
             </button>
             <button
               onClick={() => setAdminTab('withdrawals')}
@@ -234,15 +300,21 @@ const Admin = () => {
                 adminTab === 'withdrawals' ? 'bg-white text-primary shadow' : 'bg-blue-800/60 text-blue-100 hover:bg-blue-800'
               }`}
             >
-              <span>Withdrawals & Operations ({withdrawals.length})</span>
-              {withdrawals.filter(w => w.status === 'pending').length > 0 && (
+              <span>Withdrawals & Operations</span>
+              {pendingWithdrawals > 0 && (
                 <span className="bg-amber-400 text-blue-950 px-2 py-0.5 rounded-full text-xs font-black">
-                  {withdrawals.filter(w => w.status === 'pending').length}
+                  {pendingWithdrawals}
                 </span>
               )}
             </button>
+            <button
+              onClick={refreshAll}
+              className="px-5 py-2.5 rounded-lg font-bold text-sm bg-blue-800/60 text-blue-100 hover:bg-blue-800 transition"
+            >
+              ↻ Refresh
+            </button>
             <a
-              href="http://127.0.0.1:8000/admin/"
+              href={`${API_BASE_URL}/admin/`}
               target="_blank"
               rel="noopener noreferrer"
               className="px-5 py-2.5 rounded-lg font-bold text-sm bg-[#10B981] hover:bg-[#059669] text-white shadow flex items-center space-x-2 ml-auto"
@@ -254,10 +326,49 @@ const Admin = () => {
       </div>
 
       <div className="container mx-auto max-w-6xl px-4 py-8">
+        {error && (
+          <div className="mb-6 bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 flex items-center justify-between">
+            <span className="font-bold text-sm">{error}</span>
+            <button onClick={refreshAll} className="px-3 py-1.5 rounded-lg font-bold text-sm bg-red-100 hover:bg-red-200">
+              Retry
+            </button>
+          </div>
+        )}
+
         {adminTab === 'users' ? (
           <div className="bg-white rounded-xl shadow-sm border border-blue-100 overflow-hidden">
-            <div className="p-4 border-b border-blue-50 bg-blue-50/30 flex justify-between items-center">
-              <h2 className="font-bold text-lg">Registered Users ({users.length})</h2>
+            <div className="p-4 border-b border-blue-50 bg-blue-50/30 flex flex-wrap gap-3 items-center">
+              <h2 className="font-bold text-lg mr-auto">
+                Registered Users ({usersMeta.count})
+              </h2>
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => { setSearch(e.target.value); setUsersPage(1); }}
+                placeholder="Search email, name, or ID…"
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-56 focus:ring-accent focus:border-accent"
+              />
+              <select
+                value={kycFilter}
+                onChange={(e) => { setKycFilter(e.target.value); setUsersPage(1); }}
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
+                aria-label="Filter by KYC status"
+              >
+                <option value="">All KYC</option>
+                <option value="pending">Pending</option>
+                <option value="verified">Verified</option>
+                <option value="rejected">Rejected</option>
+                <option value="unverified">Unverified</option>
+              </select>
+              <select
+                value={sort}
+                onChange={(e) => { setSort(e.target.value); setUsersPage(1); }}
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
+                aria-label="Sort users"
+              >
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+              </select>
             </div>
 
             <div className="overflow-x-auto">
@@ -265,7 +376,7 @@ const Admin = () => {
                 <thead>
                   <tr className="text-gray-500 text-xs uppercase tracking-wider bg-gray-50/50">
                     <th className="px-6 py-4 font-semibold">User</th>
-                    <th className="px-6 py-4 font-semibold">Email / UID</th>
+                    <th className="px-6 py-4 font-semibold">Email / ID</th>
                     <th className="px-6 py-4 font-semibold">Spot Balances</th>
                     <th className="px-6 py-4 font-semibold">VIP Level</th>
                     <th className="px-6 py-4 font-semibold text-center">KYC Status</th>
@@ -273,14 +384,29 @@ const Admin = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-blue-50">
-                  {users.map((u) => (
+                  {usersLoading ? (
+                    <SkeletonRows cols={6} />
+                  ) : users.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-6 py-12 text-center text-secondary">
+                        No users match{search ? ` “${search}”` : ' this filter'}.
+                      </td>
+                    </tr>
+                  ) : users.map((u) => (
                     <tr key={u.id} className="hover:bg-blue-50/50 transition-colors">
                       <td className="px-6 py-4">
                         <div className="flex items-center">
                           <div className="w-8 h-8 rounded-full bg-accent/20 flex items-center justify-center text-accent font-bold text-xs mr-3">
                             {u.display_name ? u.display_name.charAt(0).toUpperCase() : 'U'}
                           </div>
-                          <div className="font-bold text-primary">{u.display_name || 'Anonymous'}</div>
+                          <div>
+                            <div className="font-bold text-primary">{u.display_name || 'Anonymous'}</div>
+                            {u.created_at && (
+                              <div className="text-xs text-gray-400">
+                                Joined {new Date(u.created_at).toLocaleDateString()}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </td>
                       <td className="px-6 py-4">
@@ -288,17 +414,19 @@ const Admin = () => {
                         <div className="text-xs text-gray-400 font-mono">#{u.id}</div>
                       </td>
                       <td className="px-6 py-4 text-sm text-gray-600">
-                        {u.balances ? u.balances.map(b => (
+                        {u.balances && u.balances.length > 0 ? u.balances.map((b) => (
                           <div key={b.asset}>{parseFloat(b.available).toFixed(2)} {b.asset}</div>
                         )) : 'No funds'}
                       </td>
                       <td className="px-6 py-4">
                         <select
-                          className="bg-gray-50 border border-gray-300 text-sm rounded-lg focus:ring-accent focus:border-accent block w-full p-2"
+                          className="bg-gray-50 border border-gray-300 text-sm rounded-lg focus:ring-accent focus:border-accent block w-full p-2 disabled:opacity-50"
                           value={u.vip_level}
+                          disabled={updatingVipId === u.id}
                           onChange={(e) => handleUpdateVip(u.id, e.target.value)}
+                          aria-label={`VIP level for ${u.email}`}
                         >
-                          {[0,1,2,3,4,5].map(lvl => (
+                          {[0, 1, 2, 3, 4, 5].map((lvl) => (
                             <option key={lvl} value={lvl}>VIP {lvl}</option>
                           ))}
                         </select>
@@ -308,7 +436,7 @@ const Admin = () => {
                           <div className="flex flex-col items-center space-y-2">
                             <span className="text-orange-500 font-bold text-xs uppercase bg-orange-100 px-2 py-1 rounded">Pending</span>
                             <button
-                              onClick={() => setKycModal({ open: true, user: u })}
+                              onClick={() => openKycReview(u)}
                               className="bg-[#00B4D8] text-white px-3 py-1 rounded font-bold text-xs shadow hover:bg-opacity-90"
                             >
                               Review App
@@ -323,9 +451,11 @@ const Admin = () => {
                           </span>
                         )}
                       </td>
-                      <td className="px-6 py-4 text-right space-y-2">
+                      <td className="px-6 py-4 text-right">
                         <button
-                          onClick={() => setFundModal({ open: true, userId: u.id, asset: 'USDT', amount: '' })}
+                          onClick={() => setFundModal({
+                            open: true, userId: u.id, email: u.email, asset: 'USDT', amount: '', busy: false, error: '',
+                          })}
                           className="bg-[#00B4D8] text-white px-3 py-1.5 rounded-md text-sm font-bold shadow-sm hover:bg-opacity-90 transition w-full"
                         >
                           + Fund
@@ -336,23 +466,30 @@ const Admin = () => {
                 </tbody>
               </table>
             </div>
+            <Pager
+              page={usersMeta.page} pages={usersMeta.pages} count={usersMeta.count}
+              onPage={(p) => setUsersPage(Math.min(Math.max(1, p), usersMeta.pages))}
+            />
           </div>
         ) : (
-          /* Withdrawals & Operations Tab */
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 bg-white p-5 rounded-xl shadow-sm border border-blue-100">
               <div>
                 <h2 className="font-bold text-lg text-primary">Withdrawal Requests & Settlements</h2>
-                <p className="text-xs text-secondary">Review pending withdrawals, approve on-chain broadcasts, or reject and refund.</p>
+                <p className="text-xs text-secondary">Review pending withdrawals, approve with the provider transaction ID, or reject and refund.</p>
               </div>
               <div className="flex space-x-3">
-                <button
-                  onClick={handleSyncDeposits}
-                  disabled={syncingDeposits}
-                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-sm shadow transition disabled:opacity-50"
+                <select
+                  value={wdStatus}
+                  onChange={(e) => { setWdStatus(e.target.value); setWdPage(1); }}
+                  className="border border-gray-300 rounded-lg px-3 py-2.5 text-sm bg-white font-bold"
+                  aria-label="Filter withdrawals by status"
                 >
-                  {syncingDeposits ? 'Syncing...' : '↻ Sync Bybit Deposits'}
-                </button>
+                  <option value="pending">Pending</option>
+                  <option value="completed">Completed</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="all">All</option>
+                </select>
                 <button
                   onClick={fetchWithdrawals}
                   className="px-4 py-2.5 bg-blue-50 text-accent hover:bg-blue-100 font-bold rounded-lg text-sm transition"
@@ -363,124 +500,192 @@ const Admin = () => {
             </div>
 
             <div className="bg-white rounded-xl shadow-sm border border-blue-100 overflow-hidden">
-              {withdrawals.length === 0 ? (
-                <div className="p-12 text-center text-secondary">No withdrawal requests found.</div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="text-gray-500 text-xs uppercase tracking-wider bg-gray-50/50">
-                        <th className="px-4 py-3">Time</th>
-                        <th className="px-4 py-3">User</th>
-                        <th className="px-4 py-3">Asset / Amount</th>
-                        <th className="px-4 py-3">Network</th>
-                        <th className="px-4 py-3">Destination Address</th>
-                        <th className="px-4 py-3 text-center">Status</th>
-                        <th className="px-4 py-3">Provider TXID</th>
-                        <th className="px-4 py-3 text-right">Actions</th>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="text-gray-500 text-xs uppercase tracking-wider bg-gray-50/50">
+                      <th className="px-4 py-3">Time</th>
+                      <th className="px-4 py-3">User</th>
+                      <th className="px-4 py-3">Asset / Amount</th>
+                      <th className="px-4 py-3">Network</th>
+                      <th className="px-4 py-3">Destination Address</th>
+                      <th className="px-4 py-3 text-center">Status</th>
+                      <th className="px-4 py-3">Provider TXID</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-blue-50 text-sm">
+                    {wdLoading ? (
+                      <SkeletonRows cols={8} />
+                    ) : withdrawals.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-12 text-center text-secondary">
+                          No {wdStatus === 'all' ? '' : `${wdStatus} `}withdrawal requests.
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody className="divide-y divide-blue-50 text-sm">
-                      {withdrawals.map((w) => (
-                        <tr key={w.withdrawal_uuid} className="hover:bg-blue-50/30">
-                          <td className="px-4 py-3 text-xs text-secondary whitespace-nowrap">
-                            {new Date(w.created_at).toLocaleString()}
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="font-bold text-primary">{w.display_name || 'User'}</div>
-                            <div className="text-xs text-secondary">{w.email}</div>
-                          </td>
-                          <td className="px-4 py-3 font-mono font-bold text-primary whitespace-nowrap">
-                            {parseFloat(w.amount).toFixed(4)} {w.asset}
-                          </td>
-                          <td className="px-4 py-3 text-xs">{w.network}</td>
-                          <td className="px-4 py-3 font-mono text-xs max-w-[140px] truncate" title={w.address}>
-                            {w.address}
-                          </td>
-                          <td className="px-4 py-3 text-center">
-                            <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
-                              w.status === 'completed' ? 'bg-green-100 text-green-700' :
-                              w.status === 'rejected' ? 'bg-red-100 text-red-700' :
-                              'bg-amber-100 text-amber-800 animate-pulse'
-                            }`}>
-                              {w.status.toUpperCase()}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 font-mono text-xs text-secondary max-w-[140px] truncate" title={w.provider_txid || 'None'}>
-                            {w.provider_txid || '—'}
-                          </td>
-                          <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-                            {w.status === 'pending' ? (
-                              <>
-                                <button
-                                  onClick={() => handleApproveWithdrawal(w.withdrawal_uuid)}
-                                  className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-xs font-bold transition shadow-sm"
-                                >
-                                  Approve
-                                </button>
-                                <button
-                                  onClick={() => handleRejectWithdrawal(w.withdrawal_uuid)}
-                                  className="px-3 py-1 bg-red-100 hover:bg-red-200 text-red-700 rounded text-xs font-bold transition"
-                                >
-                                  Reject & Refund
-                                </button>
-                              </>
-                            ) : (
-                              <span className="text-xs text-gray-400 italic">Settled</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+                    ) : withdrawals.map((w) => (
+                      <tr key={w.withdrawal_uuid} className="hover:bg-blue-50/30">
+                        <td className="px-4 py-3 text-xs text-secondary whitespace-nowrap">
+                          {w.created_at ? new Date(w.created_at).toLocaleString() : '—'}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-primary">{w.display_name || 'User'}</div>
+                          <div className="text-xs text-secondary">{w.email || `#${w.user_id}`}</div>
+                        </td>
+                        <td className="px-4 py-3 font-mono font-bold text-primary whitespace-nowrap">
+                          {parseFloat(w.amount).toFixed(4)} {w.asset}
+                        </td>
+                        <td className="px-4 py-3 text-xs">{w.network}</td>
+                        <td className="px-4 py-3 font-mono text-xs max-w-[140px] truncate" title={w.address}>
+                          {w.address}
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                            w.status === 'completed' ? 'bg-green-100 text-green-700' :
+                            w.status === 'rejected' ? 'bg-red-100 text-red-700' :
+                            'bg-amber-100 text-amber-800 animate-pulse'
+                          }`}>
+                            {w.status.toUpperCase()}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs text-secondary max-w-[140px] truncate" title={w.provider_txid || 'None'}>
+                          {w.provider_txid || '—'}
+                        </td>
+                        <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                          {w.status === 'pending' ? (
+                            <>
+                              <button
+                                onClick={() => setConfirm({ withdrawal: w, action: 'approve', input: '' })}
+                                disabled={actingUuid === w.withdrawal_uuid}
+                                className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-xs font-bold transition shadow-sm disabled:opacity-50"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                onClick={() => setConfirm({ withdrawal: w, action: 'reject', input: '' })}
+                                disabled={actingUuid === w.withdrawal_uuid}
+                                className="px-3 py-1 bg-red-100 hover:bg-red-200 text-red-700 rounded text-xs font-bold transition disabled:opacity-50"
+                              >
+                                Reject & Refund
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-xs text-gray-400 italic">Settled</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Pager
+                page={wdMeta.page} pages={wdMeta.pages} count={wdMeta.count}
+                onPage={(p) => setWdPage(Math.min(Math.max(1, p), wdMeta.pages))}
+              />
             </div>
           </div>
         )}
       </div>
 
+      {/* Withdrawal confirm dialog */}
+      {confirm && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-xl p-6 w-full max-w-md">
+            <h3 className="text-xl font-bold mb-2">
+              {confirm.action === 'approve' ? 'Approve withdrawal?' : 'Reject & refund withdrawal?'}
+            </h3>
+            <p className="text-sm text-secondary mb-4">
+              {parseFloat(confirm.withdrawal.amount).toFixed(4)} {confirm.withdrawal.asset} to{' '}
+              <span className="font-mono break-all">{confirm.withdrawal.address}</span>
+              {confirm.withdrawal.email ? ` (${confirm.withdrawal.email})` : ''}.{' '}
+              {confirm.action === 'reject'
+                ? 'Funds will be refunded to the user spot balance. This cannot be undone.'
+                : 'This marks the withdrawal completed. This cannot be undone.'}
+            </p>
+            <label className="block text-sm font-medium text-gray-700 mb-1">
+              {confirm.action === 'approve' ? 'Provider transaction ID (required)' : 'Rejection reason (optional)'}
+            </label>
+            <input
+              type="text"
+              className="w-full border border-gray-300 rounded-md p-2 font-mono text-sm"
+              placeholder={confirm.action === 'approve' ? '0x…' : 'Compliance policy check failed'}
+              value={confirm.input}
+              onChange={(e) => setConfirm({ ...confirm, input: e.target.value })}
+              autoFocus
+            />
+            <div className="flex space-x-3 mt-6">
+              <button
+                onClick={() => setConfirm(null)}
+                disabled={actingUuid !== null}
+                className="flex-1 px-4 py-2 bg-gray-100 text-gray-700 rounded-md font-bold hover:bg-gray-200 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleWithdrawalAction}
+                disabled={actingUuid !== null || (confirm.action === 'approve' && !confirm.input.trim())}
+                className={`flex-1 px-4 py-2 text-white rounded-md font-bold shadow-lg disabled:opacity-50 ${
+                  confirm.action === 'approve' ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {actingUuid !== null
+                  ? 'Working…'
+                  : confirm.action === 'approve' ? 'Approve' : 'Reject & Refund'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Fund User Modal */}
       {fundModal.open && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center">
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl shadow-xl p-6 w-full max-w-md">
-            <h3 className="text-xl font-bold mb-4">Manual Deposit</h3>
+            <h3 className="text-xl font-bold mb-1">Manual Deposit</h3>
+            <p className="text-sm text-secondary mb-4">Credit spot balance for {fundModal.email}.</p>
             <div className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Asset</label>
                 <select
                   className="w-full border border-gray-300 rounded-md p-2"
                   value={fundModal.asset}
-                  onChange={e => setFundModal({...fundModal, asset: e.target.value})}
+                  onChange={(e) => setFundModal({ ...fundModal, asset: e.target.value })}
                 >
-                  <option value="USDT">USDT</option>
-                  <option value="BTC">BTC</option>
-                  <option value="ETH">ETH</option>
+                  {FUND_ASSETS.map((asset) => (
+                    <option key={asset} value={asset}>{asset}</option>
+                  ))}
                 </select>
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Amount</label>
                 <input
                   type="number"
+                  min="0"
+                  step="any"
                   className="w-full border border-gray-300 rounded-md p-2 font-mono"
                   placeholder="1000"
                   value={fundModal.amount}
-                  onChange={e => setFundModal({...fundModal, amount: e.target.value})}
+                  onChange={(e) => setFundModal({ ...fundModal, amount: e.target.value, error: '' })}
                 />
               </div>
+              {fundModal.error && (
+                <p className="text-sm font-bold text-red-600">{fundModal.error}</p>
+              )}
             </div>
             <div className="flex space-x-3 mt-6">
               <button
                 onClick={() => setFundModal({ ...fundModal, open: false })}
-                className="flex-1 px-4 py-2 bg-gray-100 text-gray-700 rounded-md font-bold hover:bg-gray-200"
+                disabled={fundModal.busy}
+                className="flex-1 px-4 py-2 bg-gray-100 text-gray-700 rounded-md font-bold hover:bg-gray-200 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 onClick={handleFundUser}
-                className="flex-1 px-4 py-2 bg-[#00B4D8] text-white rounded-md font-bold hover:bg-opacity-90 shadow-lg"
+                disabled={fundModal.busy}
+                className="flex-1 px-4 py-2 bg-[#00B4D8] text-white rounded-md font-bold hover:bg-opacity-90 shadow-lg disabled:opacity-50"
               >
-                Execute Transfer
+                {fundModal.busy ? 'Working…' : 'Execute Transfer'}
               </button>
             </div>
           </div>
@@ -493,11 +698,21 @@ const Admin = () => {
           <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col">
             <div className="p-6 border-b border-gray-100 flex justify-between items-center sticky top-0 bg-white rounded-t-xl z-10">
               <h3 className="text-2xl font-bold text-primary">Review KYC Application</h3>
-              <button onClick={() => setKycModal({ open: false, user: null })} className="text-gray-400 hover:text-gray-600 text-2xl font-bold">&times;</button>
+              <button
+                onClick={() => setKycModal({ open: false, user: null, application: undefined, busy: false })}
+                className="text-gray-400 hover:text-gray-600 text-2xl font-bold"
+                aria-label="Close"
+              >
+                &times;
+              </button>
             </div>
 
             <div className="p-6 overflow-y-auto">
-              {!kycModal.user.kyc_application ? (
+              {kycModal.application === undefined ? (
+                <div className="flex items-center justify-center py-12">
+                  <div className="w-8 h-8 border-4 border-accent border-t-transparent rounded-full animate-spin" />
+                </div>
+              ) : !kycModal.application ? (
                 <div className="text-orange-500 mb-4 bg-orange-50 p-4 rounded-lg">
                   This user has a pending status but no application data was found (legacy request).
                 </div>
@@ -505,23 +720,30 @@ const Admin = () => {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
                   <div>
                     <p className="text-sm text-gray-500 font-bold mb-1">Full Name</p>
-                    <p className="font-medium text-lg">{kycModal.user.kyc_application.full_name}</p>
+                    <p className="font-medium text-lg">{kycModal.application.full_name}</p>
                   </div>
                   <div>
                     <p className="text-sm text-gray-500 font-bold mb-1">Date of Birth</p>
-                    <p className="font-medium text-lg">{new Date(kycModal.user.kyc_application.date_of_birth).toLocaleDateString()}</p>
+                    <p className="font-medium text-lg">
+                      {kycModal.application.date_of_birth
+                        ? new Date(kycModal.application.date_of_birth).toLocaleDateString()
+                        : '—'}
+                    </p>
                   </div>
                   <div className="md:col-span-2">
                     <p className="text-sm text-gray-500 font-bold mb-1">Residential Address</p>
-                    <p className="font-medium bg-gray-50 p-3 rounded-lg">{kycModal.user.kyc_application.address}</p>
+                    <p className="font-medium bg-gray-50 p-3 rounded-lg">{kycModal.application.address}</p>
                   </div>
                   <div className="md:col-span-2">
                     <p className="text-sm text-gray-500 font-bold mb-2">
-                      ID Document <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-xs ml-2 uppercase">{kycModal.user.kyc_application.id_type || 'ID'}</span>
+                      ID Document
+                      <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-xs ml-2 uppercase">
+                        {kycModal.application.id_type || 'ID'}
+                      </span>
                     </p>
                     <div className="border-2 border-dashed border-gray-200 rounded-xl overflow-hidden bg-gray-50 p-2 flex justify-center">
                       <img
-                        src={kycModal.user.kyc_application.id_document_base64}
+                        src={kycModal.application.id_document_base64}
                         alt="ID Document"
                         className="max-h-[300px] object-contain rounded"
                       />
@@ -533,16 +755,18 @@ const Admin = () => {
 
             <div className="p-6 border-t border-gray-100 flex space-x-4 sticky bottom-0 bg-white rounded-b-xl">
               <button
-                onClick={() => handleUpdateKyc(kycModal.user.id, 'rejected')}
-                className="flex-1 px-4 py-3 bg-red-100 text-red-600 rounded-xl font-bold hover:bg-red-200 transition"
+                onClick={() => handleUpdateKyc('rejected')}
+                disabled={kycModal.busy}
+                className="flex-1 px-4 py-3 bg-red-100 text-red-600 rounded-xl font-bold hover:bg-red-200 transition disabled:opacity-50"
               >
                 Reject Application
               </button>
               <button
-                onClick={() => handleUpdateKyc(kycModal.user.id, 'verified')}
-                className="flex-1 px-4 py-3 bg-green-500 text-white rounded-xl font-bold hover:bg-green-600 transition shadow-lg shadow-green-500/30"
+                onClick={() => handleUpdateKyc('verified')}
+                disabled={kycModal.busy}
+                className="flex-1 px-4 py-3 bg-green-500 text-white rounded-xl font-bold hover:bg-green-600 transition shadow-lg shadow-green-500/30 disabled:opacity-50"
               >
-                Approve & Verify
+                {kycModal.busy ? 'Working…' : 'Approve & Verify'}
               </button>
             </div>
           </div>

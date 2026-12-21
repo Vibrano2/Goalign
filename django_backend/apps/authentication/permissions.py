@@ -12,6 +12,19 @@ def _in_group(request, name):
     )
 
 
+def is_effective_admin(user, account=None):
+    """Same grant logic as IsGoalignAdmin, for payloads/guards.
+
+    True for ADMIN/SUPERADMIN group members and accounts flagged
+    is_admin. Staff/superuser alone does not count.
+    """
+    if not user or not user.is_authenticated:
+        return False
+    if user.groups.filter(name__in=('ADMIN', 'SUPERADMIN')).exists():
+        return True
+    return bool(account and account.is_admin)
+
+
 class IsSupport(BasePermission):
     def has_permission(self, request, view):
         return _in_group(request, 'SUPPORT')
@@ -39,10 +52,7 @@ class IsGoalignAdmin(BasePermission):
         user = getattr(request, 'user', None)
         if not user or not user.is_authenticated:
             return False
-        if _in_group(request, 'ADMIN') or _in_group(request, 'SUPERADMIN'):
-            return True
-        account = get_request_account(request)
-        return bool(account and account.is_admin)
+        return is_effective_admin(user, get_request_account(request))
 
 
 class IsSuperAdmin(BasePermission):

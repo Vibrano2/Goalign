@@ -48,7 +48,7 @@ function App() {
               <Route path="/wallet" element={<ProtectedRoute><Wallet /></ProtectedRoute>} />
               <Route path="/earn" element={<ProtectedRoute><Earn /></ProtectedRoute>} />
               <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
-              <Route path="/admin" element={<ProtectedRoute><Admin /></ProtectedRoute>} />
+              <Route path="/admin" element={<ProtectedRoute requireAdmin><Admin /></ProtectedRoute>} />
               <Route path="/kyc" element={<ProtectedRoute><KYC /></ProtectedRoute>} />
               <Route path="/yields" element={<ProtectedRoute><Yields /></ProtectedRoute>} />
               <Route path="/options" element={<ProtectedRoute><Options /></ProtectedRoute>} />
