@@ -5,13 +5,22 @@ DEBUG = False
 
 from urllib.parse import urlparse
 
-ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', '*').split(',') if h.strip()]
+# Fail closed: production must configure its own secret, hosts, and CORS
+# origins explicitly. No wildcard or known-value fallbacks.
+if not os.getenv('SECRET_KEY') or SECRET_KEY == 'unsafe-fallback-key-for-dev':
+    print('FATAL: SECRET_KEY must be set in production.')
+    sys.exit(1)
 
-cors_origins = [o.strip() for o in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',') if o.strip()]
-if cors_origins:
-    CORS_ALLOWED_ORIGINS = cors_origins
-else:
-    CORS_ALLOW_ALL_ORIGINS = True
+ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', '').split(',') if h.strip()]
+if not ALLOWED_HOSTS or '*' in ALLOWED_HOSTS:
+    print('FATAL: ALLOWED_HOSTS must list explicit hosts in production.')
+    sys.exit(1)
+
+CORS_ALLOWED_ORIGINS = [o.strip() for o in os.getenv('CORS_ALLOWED_ORIGINS', '').split(',') if o.strip()]
+if not CORS_ALLOWED_ORIGINS:
+    print('FATAL: CORS_ALLOWED_ORIGINS must list explicit origins in production.')
+    sys.exit(1)
+CORS_ALLOW_ALL_ORIGINS = False
 
 database_url = os.getenv('DATABASE_URL')
 if database_url:

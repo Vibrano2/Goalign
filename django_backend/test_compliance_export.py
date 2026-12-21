@@ -15,6 +15,12 @@ admin_user = User.objects.filter(is_superuser=True).first()
 if not admin_user:
     admin_user = User.objects.create_superuser('test_auditor', 'auditor@goalign.com', 'TestAuditor123!')
 
+# Sensitive compliance downloads require an explicit Goalign admin grant;
+# Django superuser status alone is not enough.
+from django.contrib.auth.models import Group
+superadmin_group, _ = Group.objects.get_or_create(name='SUPERADMIN')
+admin_user.groups.add(superadmin_group)
+
 client = Client()
 client.force_login(admin_user)
 

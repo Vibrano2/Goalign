@@ -35,11 +35,6 @@ const P2P = () => {
   const [postMax, setPostMax] = useState('');
   const [postMethod, setPostMethod] = useState('Bank Transfer');
 
-  // Seed DB on mount
-  useEffect(() => {
-    fetch(`${API_BASE_URL}/api/p2p/seed`, { method: 'POST' }).catch(() => {});
-  }, []);
-
   // Fetch ads from API
   useEffect(() => {
     if (view === 'market') {

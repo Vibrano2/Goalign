@@ -4,39 +4,30 @@ import logging
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from django.db import transaction
 
 from apps.wallets.models import Balance, WithdrawalRequest
 from apps.authentication.models import GoalignAccount
-from apps.authentication.services import ensure_starter_balances
+from apps.authentication.identity import require_own_account
+from apps.authentication.services import ensure_starter_balances, mock_finance_enabled
 from apps.ledger.services import post_ledger_transaction, FinancialError, InsufficientFunds
 
 logger = logging.getLogger(__name__)
 
 
 def resolve_goalign_account(user_identifier):
-    """Resolves a GoalignAccount by integer ID or firebase_uid string, auto-provisioning if missing"""
+    """Resolve an account by internal ID or firebase_uid.
+
+    Internal/admin use only: request handlers must derive identity from
+    the authenticated token via require_own_account(), never from a
+    client-supplied identifier. This never auto-provisions an account.
+    """
     if not user_identifier:
         return None
-    try:
-        if str(user_identifier).isdigit():
-            return GoalignAccount.objects.get(id=int(user_identifier))
-        return GoalignAccount.objects.get(firebase_uid=str(user_identifier))
-    except GoalignAccount.DoesNotExist:
-        try:
-            account = GoalignAccount.objects.create(
-                firebase_uid=str(user_identifier),
-                email=f"{str(user_identifier)[:10]}@goalign.com",
-                display_name="Trader",
-                vip_level=0,
-                kyc_status="unverified"
-            )
-            ensure_starter_balances(account.id)
-            return account
-        except Exception as e:
-            logger.error(f"Auto-provision account error: {e}")
-            return None
+    if str(user_identifier).isdigit():
+        return GoalignAccount.objects.filter(id=int(user_identifier)).first()
+    return GoalignAccount.objects.filter(firebase_uid=str(user_identifier)).first()
 
 
 class BalancesView(APIView):
@@ -44,12 +35,12 @@ class BalancesView(APIView):
     GET /api/wallet/balances/<user_id>
     Returns all balances for a specific user (by internal ID or firebase_uid).
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def get(self, request, user_id):
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         # Ensure starter balances exist
         balances = list(Balance.objects.filter(user_id=account.id).order_by('asset'))
@@ -75,9 +66,14 @@ class DepositAddressView(APIView):
     GET /api/wallet/deposit-address?coin=USDT&network=TRC20
     Returns a deposit address for the requested asset and network.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        if not mock_finance_enabled():
+            return Response(
+                {'error': 'Deposit addresses are not available.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         coin = request.query_params.get('coin')
         network = request.query_params.get('network')
 
@@ -98,21 +94,26 @@ class DepositView(APIView):
     POST /api/wallet/deposit
     Processes a deposit via the double-entry Ledger system.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get('user_id') or request.data.get('userId')
+        if not mock_finance_enabled():
+            return Response(
+                {'error': 'Mock deposits are disabled.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        account, error = require_own_account(
+            request, request.data.get('user_id') or request.data.get('userId')
+        )
+        if error:
+            return error
         asset = request.data.get('asset')
         amount_val = request.data.get('amount')
         txid = request.data.get('txid') or f"tx_{uuid.uuid4().hex[:12]}"
         account_type = request.data.get('account_type', 'spot')
 
-        if not user_id or not asset or not amount_val:
+        if not asset or not amount_val:
             return Response({'error': 'Missing required deposit parameters'}, status=status.HTTP_400_BAD_REQUEST)
-
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         try:
             amount = Decimal(str(amount_val))
@@ -144,22 +145,27 @@ class WithdrawView(APIView):
     POST /api/wallet/withdraw
     Creates a withdrawal request and reserves funds via Ledger.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get('user_id') or request.data.get('userId')
+        if not mock_finance_enabled():
+            return Response(
+                {'error': 'Mock deposits are disabled.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        account, error = require_own_account(
+            request, request.data.get('user_id') or request.data.get('userId')
+        )
+        if error:
+            return error
         asset = request.data.get('asset')
         amount_val = request.data.get('amount')
         address = request.data.get('address')
         network = request.data.get('network')
         idempotency_key = request.data.get('idempotencyKey') or str(uuid.uuid4())
 
-        if not user_id or not asset or not amount_val or not address or not network:
+        if not asset or not amount_val or not address or not network:
             return Response({'error': 'Missing required withdrawal parameters'}, status=status.HTTP_400_BAD_REQUEST)
-
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         try:
             amount = Decimal(str(amount_val))
@@ -225,14 +231,12 @@ class WithdrawalsHistoryView(APIView):
     GET /api/wallet/withdrawals
     Fetch withdrawal requests for the user.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        user_id = request.query_params.get('userId') or request.META.get('HTTP_X_USER_ID')
-        account = resolve_goalign_account(user_id)
-        if not account:
-            # If no user query param, return recent if admin or empty
-            return Response({'withdrawals': []}, status=status.HTTP_200_OK)
+        account, error = require_own_account(request, request.query_params.get('userId'))
+        if error:
+            return error
 
         withdrawals = WithdrawalRequest.objects.filter(user_id=account.id).order_by('-created_at')
         data = [
@@ -257,16 +261,16 @@ class LinkWeb3View(APIView):
     POST /api/wallet/link-web3
     Links web3 eth and sol addresses.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get('userId') or request.data.get('user_id')
+        account, error = require_own_account(
+            request, request.data.get('userId') or request.data.get('user_id')
+        )
+        if error:
+            return error
         eth_address = request.data.get('ethAddress')
         sol_address = request.data.get('solAddress')
-
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         if eth_address:
             account.web3_eth_address = eth_address
@@ -289,24 +293,21 @@ class WalletTransferView(APIView):
     POST /api/wallet/transfer
     Transfers funds internally between spot, futures, and earn wallets.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = (
-            request.data.get('user_id') or 
-            request.data.get('userId') or 
-            request.data.get('firebase_uid') or
-            getattr(request.user, 'firebase_uid', None) or
-            getattr(request.user, 'id', None)
+        account, error = require_own_account(
+            request,
+            request.data.get('user_id')
+            or request.data.get('userId')
+            or request.data.get('firebase_uid'),
         )
+        if error:
+            return error
         asset = (request.data.get('asset') or request.data.get('asset_symbol') or 'USDT').upper()
         amount_val = request.data.get('amount')
         from_acc = request.data.get('from_account') or request.data.get('source_account') or 'spot'
         to_acc = request.data.get('to_account') or request.data.get('target_account') or 'futures'
-
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         try:
             amount = Decimal(str(amount_val))

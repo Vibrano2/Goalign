@@ -9,12 +9,22 @@ from apps.authentication.models import GoalignAccount
 from apps.wallets.models import Balance
 
 def run_suite():
-    c = Client()
+    # The API requires a verified Firebase token; stub verification for
+    # this local smoke script and act as a single (admin) test user.
+    # Requires development settings (mock finance enabled).
+    from unittest.mock import patch
+    patcher = patch(
+        'apps.authentication.authentication.firebase_auth.verify_id_token',
+        return_value={'uid': 'test_fb_user_999', 'email': 'suite_user@goalign.com'},
+    )
+    patcher.start()
+    c = Client(HTTP_AUTHORIZATION='Bearer test-token')
     print("=== Running Comprehensive Goalign Django Test Suite ===")
 
     # 1. Auth Sync
     res = c.post('/api/auth/sync', {'firebase_uid': 'test_fb_user_999', 'email': 'suite_user@goalign.com', 'display_name': 'Suite User'}, content_type='application/json')
     assert res.status_code == 200, f"Auth sync failed: {res.status_code} {res.content}"
+    GoalignAccount.objects.filter(firebase_uid='test_fb_user_999').update(is_admin=True)
     print("[PASS] 1. Auth sync")
 
     # 2. Auth Me

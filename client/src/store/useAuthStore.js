@@ -27,12 +27,13 @@ onAuthStateChanged(auth, async (currentUser) => {
   useAuthStore.setState({ user: currentUser, loading: false });
   if (currentUser) {
     try {
+      // Identity comes from the verified ID token (attached by the
+      // fetch interceptor in main.jsx); the backend ignores any
+      // client-supplied UID/email. Only a display name is sent.
       await fetch(`${API_BASE_URL}/api/auth/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          firebase_uid: currentUser.uid,
-          email: currentUser.email,
           display_name: currentUser.displayName || currentUser.email?.split('@')[0] || 'Trader'
         })
       });

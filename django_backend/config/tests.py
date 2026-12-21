@@ -44,6 +44,7 @@ os.environ['ALLOWED_HOSTS'] = 'goalign.com'
 os.environ['DB_NAME'] = 'testdb'
 os.environ['ENABLE_MOCK_FINANCE'] = 'false'
 os.environ['SECRET_KEY'] = 'test'
+os.environ['CORS_ALLOWED_ORIGINS'] = 'https://goalign.com'
 
 try:
     import config.settings.production
@@ -62,6 +63,7 @@ os.environ['ALLOWED_HOSTS'] = 'goalign.com'
 os.environ['DB_NAME'] = 'testdb'
 os.environ['ENABLE_MOCK_FINANCE'] = 'true'
 os.environ['SECRET_KEY'] = 'test'
+os.environ['CORS_ALLOWED_ORIGINS'] = 'https://goalign.com'
 
 try:
     import config.settings.production
@@ -82,6 +84,7 @@ os.environ['DB_NAME'] = ''
 os.environ['PGDATABASE'] = ''
 os.environ['ENABLE_MOCK_FINANCE'] = 'false'
 os.environ['SECRET_KEY'] = 'test'
+os.environ['CORS_ALLOWED_ORIGINS'] = 'https://goalign.com'
 
 try:
     import config.settings.production

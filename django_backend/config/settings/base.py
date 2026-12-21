@@ -10,6 +10,11 @@ load_dotenv(BASE_DIR / '.env')
 
 SECRET_KEY = os.getenv('SECRET_KEY', 'unsafe-fallback-key-for-dev')
 
+# Mock/paper finance (starter balances, mock deposits, fake addresses,
+# seed data, self-service VIP). Off unless explicitly enabled;
+# production settings refuse to start with it on.
+ENABLE_MOCK_FINANCE = os.getenv('ENABLE_MOCK_FINANCE', 'false').lower() == 'true'
+
 # Define apps
 INSTALLED_APPS = [
     'django.contrib.admin',

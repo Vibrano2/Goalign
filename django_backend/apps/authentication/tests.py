@@ -40,7 +40,7 @@ class AuthenticationTests(TestCase):
         
         # Identity Mapping Verification
         self.assertEqual(token['uid'], 'test_firebase_uid_123')
-        self.assertTrue(user.username.startswith('firebase_'))
+        self.assertTrue(user.username.startswith('fb_'))
         
         # Verify Firebase UID is unique and mapped correctly
         profile = GoalignProfile.objects.get(firebase_uid='test_firebase_uid_123')
@@ -106,3 +106,123 @@ class AuthenticationTests(TestCase):
         user_b, _ = self.auth.authenticate(request_b)
         
         self.assertNotEqual(user_a.pk, user_b.pk)
+
+
+class ApiAuthorizationTests(TestCase):
+    """Regression tests: identity comes from the verified token only."""
+
+    TOKENS = {
+        'token-a': {'uid': 'uid_a', 'email': 'a@example.com'},
+        'token-b': {'uid': 'uid_b', 'email': 'b@example.com'},
+        'token-admin': {'uid': 'uid_admin', 'email': 'admin@example.com'},
+    }
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+        self.client = APIClient()
+        patcher = patch(
+            'apps.authentication.authentication.firebase_auth.verify_id_token',
+            side_effect=lambda token: self.TOKENS[token],
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def auth(self, token):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+
+    def test_unauthenticated_requests_rejected(self):
+        self.client.credentials()
+        for method, url in [
+            ('post', '/api/auth/sync'),
+            ('get', '/api/auth/me'),
+            ('get', '/api/wallet/balances/uid_a'),
+            ('post', '/api/wallet/withdraw'),
+            ('post', '/api/trade/order'),
+            ('get', '/api/admin/users'),
+            ('post', '/api/admin/user/uid_a/fund'),
+        ]:
+            response = getattr(self.client, method)(url, {}, format='json')
+            self.assertIn(response.status_code, (401, 403), url)
+
+    def test_forged_token_rejected(self):
+        self.auth('forged-token')
+        response = self.client.post('/api/auth/sync', {}, format='json')
+        self.assertIn(response.status_code, (401, 403))
+
+    def test_sync_ignores_body_identity_and_cannot_rebind(self):
+        # Provision victim B first.
+        self.auth('token-b')
+        self.client.post('/api/auth/sync', {}, format='json')
+        # Attacker A tries to sync as B via the request body.
+        self.auth('token-a')
+        response = self.client.post(
+            '/api/auth/sync',
+            {'uid': 'uid_b', 'firebase_uid': 'uid_b', 'email': 'b@example.com'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['user']['firebase_uid'], 'uid_a')
+        from apps.authentication.models import GoalignAccount
+        victim = GoalignAccount.objects.get(email='b@example.com')
+        self.assertEqual(victim.firebase_uid, 'uid_b')
+
+    def test_me_returns_only_own_account(self):
+        self.auth('token-b')
+        self.client.post('/api/auth/sync', {}, format='json')
+        self.auth('token-a')
+        response = self.client.get('/api/auth/me?userId=uid_b')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['firebase_uid'], 'uid_a')
+
+    def test_cannot_access_other_users_balances(self):
+        self.auth('token-b')
+        self.client.post('/api/auth/sync', {}, format='json')
+        self.auth('token-a')
+        response = self.client.get('/api/wallet/balances/uid_b')
+        self.assertEqual(response.status_code, 403)
+        response = self.client.get('/api/wallet/balances/uid_a')
+        self.assertEqual(response.status_code, 200)
+
+    def test_admin_endpoints_require_admin(self):
+        self.auth('token-a')
+        self.assertEqual(self.client.get('/api/admin/users').status_code, 403)
+        self.assertEqual(
+            self.client.post('/api/admin/user/uid_a/fund', {'amount': '1000'}, format='json').status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post('/api/admin/user/uid_a/kyc', {'kyc_status': 'verified'}, format='json').status_code,
+            403,
+        )
+
+    def test_admin_account_can_list_users(self):
+        self.auth('token-admin')
+        self.client.post('/api/auth/sync', {}, format='json')
+        from apps.authentication.models import GoalignAccount
+        GoalignAccount.objects.filter(firebase_uid='uid_admin').update(is_admin=True)
+        response = self.client.get('/api/admin/users')
+        self.assertEqual(response.status_code, 200)
+
+    def test_mock_deposit_disabled_outside_mock_mode(self):
+        from django.test import override_settings
+        self.auth('token-a')
+        with override_settings(ENABLE_MOCK_FINANCE=False):
+            response = self.client.post(
+                '/api/wallet/deposit',
+                {'asset': 'USDT', 'amount': '1000000'},
+                format='json',
+            )
+        self.assertEqual(response.status_code, 403)
+
+    def test_mock_deposit_cannot_credit_another_user(self):
+        from django.test import override_settings
+        self.auth('token-b')
+        self.client.post('/api/auth/sync', {}, format='json')
+        self.auth('token-a')
+        with override_settings(ENABLE_MOCK_FINANCE=True):
+            response = self.client.post(
+                '/api/wallet/deposit',
+                {'user_id': 'uid_b', 'asset': 'USDT', 'amount': '1000'},
+                format='json',
+            )
+        self.assertEqual(response.status_code, 403)

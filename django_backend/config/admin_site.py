@@ -8,13 +8,13 @@ from django.contrib import admin
 from django.urls import path
 from django.utils import timezone
 from django.shortcuts import render, redirect, get_object_or_404
-from django.http import JsonResponse, HttpResponse, HttpResponseRedirect, HttpResponseNotAllowed
+from django.http import JsonResponse, HttpResponse, HttpResponseForbidden, HttpResponseRedirect, HttpResponseNotAllowed
 from django.contrib import messages
 from django.db.models import Sum, Count, F, Q
 from django.db import transaction
 from django.views.decorators.http import require_POST
 
-from apps.authentication.models import GoalignAccount
+from apps.authentication.models import GoalignAccount, GoalignProfile
 from apps.trading.models import Order, Trade, Position, KYCApplication, P2POrder
 from apps.wallets.models import WithdrawalRequest, Balance
 from apps.ledger.models import LedgerTransaction, LedgerEntry
@@ -27,6 +27,23 @@ class GoalignSuperAdminSite(admin.AdminSite):
     site_title = "Goalign Admin Portal"
     index_title = "Super Admin Control Center & Financial Dashboard"
     index_template = "admin/index.html"
+
+
+    def _is_goalign_admin(self, request):
+        """Sensitive back-office actions require an explicit Goalign
+        admin grant (ADMIN/SUPERADMIN group or account is_admin), not
+        merely Django staff access."""
+        user = request.user
+        if not user.is_authenticated:
+            return False
+        if user.groups.filter(name__in=['ADMIN', 'SUPERADMIN']).exists():
+            return True
+        profile = GoalignProfile.objects.filter(user=user).only('firebase_uid').first()
+        if not profile:
+            return False
+        return GoalignAccount.objects.filter(
+            firebase_uid=profile.firebase_uid, is_admin=True
+        ).exists()
 
     def get_urls(self):
         urls = super().get_urls()
@@ -403,6 +420,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return render(request, 'admin/compliance_reports.html', context)
 
     def compliance_download_view(self, request, report_type):
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
         start_date_str = request.GET.get('start_date')
         end_date_str = request.GET.get('end_date')
 
@@ -600,6 +619,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
     # Operational Action APIs (CSRF & Staff-Protected)
     # --------------------------------------------------------------------------
     def kyc_action_api(self, request):
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         app_id = request.POST.get('application_id')
@@ -636,6 +657,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return redirect(next_url)
 
     def withdrawal_action_api(self, request):
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         wd_uuid = request.POST.get('withdrawal_uuid')
@@ -691,6 +714,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return redirect(request.POST.get('next', '/admin/withdrawals-queue/'))
 
     def user_status_action_api(self, request):
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         user_id = request.POST.get('user_id')
@@ -729,6 +754,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return redirect(request.POST.get('next', '/admin/authentication/goalignaccount/'))
 
     def p2p_dispute_action_api(self, request):
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         order_id = request.POST.get('order_id')

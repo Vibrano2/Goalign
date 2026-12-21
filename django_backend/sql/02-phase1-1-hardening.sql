@@ -10,6 +10,17 @@
 --    Status lifecycle: pending -> processing -> completed | rejected
 --    "completed" only settable by a real provider callback (Phase 2).
 -- ─────────────────────────────────────────────────────────────────────────────
+-- 1.5. ORDERS TABLE UPDATES
+--    Add client_order_id for idempotency and settlement reference.
+-- ─────────────────────────────────────────────────────────────────────────────
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='client_order_id') THEN
+    ALTER TABLE orders ADD COLUMN client_order_id VARCHAR(255);
+    ALTER TABLE orders ADD CONSTRAINT unique_client_order_id UNIQUE (user_id, client_order_id);
+  END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS withdrawal_requests (
     id SERIAL PRIMARY KEY,
     withdrawal_uuid UUID UNIQUE NOT NULL DEFAULT gen_random_uuid(),

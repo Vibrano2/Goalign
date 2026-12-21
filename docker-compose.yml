@@ -8,9 +8,9 @@ services:
     environment:
       POSTGRES_DB: ${PGDATABASE:-goalign_db}
       POSTGRES_USER: ${PGUSER:-goalign_user}
-      POSTGRES_PASSWORD: ${PGPASSWORD:-goalign_secure_pwd_2026}
+      POSTGRES_PASSWORD: ${PGPASSWORD:?PGPASSWORD must be set}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./django_backend/sql/schema.sql:/docker-entrypoint-initdb.d/00-schema.sql:ro
@@ -30,14 +30,17 @@ services:
     restart: always
     environment:
       - DJANGO_SETTINGS_MODULE=config.settings.production
-      - SECRET_KEY=${SECRET_KEY:-goalign-prod-super-secret-key-change-in-env}
+      - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set}
       - DEBUG=False
       - PGDATABASE=${PGDATABASE:-goalign_db}
       - PGUSER=${PGUSER:-goalign_user}
-      - PGPASSWORD=${PGPASSWORD:-goalign_secure_pwd_2026}
+      - PGPASSWORD=${PGPASSWORD:?PGPASSWORD must be set}
       - PGHOST=db
       - PGPORT=5432
-      - CORS_ALLOW_ALL_ORIGINS=True
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:?ALLOWED_HOSTS must be set}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS must be set}
+      - FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID:-}
+      - FIREBASE_SERVICE_ACCOUNT_JSON=${FIREBASE_SERVICE_ACCOUNT_JSON:-}
       - ENABLE_MOCK_FINANCE=False
     ports:
       - "8000:8000"
