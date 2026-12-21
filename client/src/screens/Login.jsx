@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import useAuthStore from '../store/useAuthStore';
-import { API_BASE_URL } from '../utils/api';
 
 const Login = () => {
   const [email, setEmail] = useState('');
@@ -17,26 +16,7 @@ const Login = () => {
     setLoading(true);
     
     try {
-      const userCredential = await login(email, password);
-      
-      // Attempt to sync to backend in case it failed during registration
-      try {
-        const token = await userCredential.user.getIdToken();
-        await fetch(`${API_BASE_URL}/api/auth/sync`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            firebase_uid: userCredential.user.uid,
-            email: userCredential.user.email,
-            display_name: userCredential.user.displayName || userCredential.user.email?.split('@')[0] || 'Trader'
-          })
-        });
-      } catch (syncErr) {
-        console.warn("Failed to sync on login:", syncErr);
-      }
+      await login(email, password);
 
       navigate('/');
     } catch (err) {

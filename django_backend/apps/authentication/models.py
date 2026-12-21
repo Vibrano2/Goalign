@@ -1,16 +1,12 @@
 from django.db import models
 from django.contrib.auth.models import User
 
-class GoalignProfile(models.Model):
-    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='goalign_profile')
-    firebase_uid = models.CharField(max_length=128, unique=True, db_index=True)
-
-    def __str__(self):
-        return f"{self.user.username} ({self.firebase_uid})"
 
 class GoalignAccount(models.Model):
     id = models.AutoField(primary_key=True)
-    firebase_uid = models.CharField(max_length=255, unique=True, null=True, blank=True)
+    # External UID from the pre-JWT auth provider. Kept (nullable) so
+    # legacy rows retain their old identifier; new accounts leave it null.
+    legacy_uid = models.CharField(max_length=255, unique=True, null=True, blank=True)
     email = models.CharField(max_length=255, unique=True)
     password_hash = models.CharField(max_length=255, null=True, blank=True)
     display_name = models.CharField(max_length=255, null=True, blank=True)
@@ -28,3 +24,23 @@ class GoalignAccount(models.Model):
 
     def __str__(self):
         return f"{self.email} ({self.display_name or 'No name'})"
+
+
+class GoalignProfile(models.Model):
+    """Links a Django auth user (JWT identity) to its Goalign account."""
+
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='goalign_profile')
+    # db_constraint=False: GoalignAccount is unmanaged (its `users` table is
+    # created by the SQL schema, not Django migrations), so a database-level
+    # FK would break migration ordering on fresh installs.
+    account = models.OneToOneField(
+        GoalignAccount,
+        on_delete=models.CASCADE,
+        related_name='profile',
+        null=True,
+        blank=True,
+        db_constraint=False,
+    )
+
+    def __str__(self):
+        return f"{self.user.username} (account {self.account_id})"

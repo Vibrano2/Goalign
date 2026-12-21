@@ -21,6 +21,7 @@ urlpatterns = [
     path('api/health/', health_check, name='health_check_slash'),
     path('api/auth/', include('apps.authentication.urls')),
     path('api/wallet/', include('apps.wallets.urls')),
+    path('api/', include('apps.payments.urls')),
     path('api/', include('apps.trading.urls')),
 ]
 

@@ -27,8 +27,19 @@ class WithdrawalRequest(models.Model):
     user = models.ForeignKey(User, on_delete=models.RESTRICT, db_column='user_id')
     asset = models.CharField(max_length=20)
     amount = models.DecimalField(max_digits=30, decimal_places=8, validators=[MinValueValidator(Decimal('0.00000001'))])
-    address = models.TextField()
-    network = models.CharField(max_length=50)
+    # Crypto destination. Nullable: fiat/mobile-money withdrawals use
+    # the payout_* fields below instead (see sql/05-ivorypay.sql).
+    address = models.TextField(null=True, blank=True)
+    network = models.CharField(max_length=50, null=True, blank=True)
+    # Payout destination for Ivorypay fiat/mobile-money withdrawals.
+    # payout_method: 'crypto' | 'bank_transfer' | 'mobile_money'.
+    # amount stays denominated in `asset` (token) units for all methods,
+    # matching Ivorypay's fiat-transfer request units.
+    payout_method = models.CharField(max_length=30, default='crypto')
+    fiat_currency = models.CharField(max_length=10, null=True, blank=True)
+    account_number = models.CharField(max_length=64, null=True, blank=True)
+    bank_code = models.CharField(max_length=32, null=True, blank=True)
+    account_name = models.CharField(max_length=255, null=True, blank=True)
     status = models.CharField(max_length=20, default='pending')
     provider_txid = models.TextField(null=True, blank=True)
     idempotency_key = models.CharField(max_length=255)

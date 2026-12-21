@@ -59,7 +59,7 @@
               <td>
                 <div class="cell-user">
                   <span class="user-fullname">{{ wd.user.email }}</span>
-                  <span class="hash-monospace">UID: {{ wd.user.firebase_uid|slice:":10" }}...</span>
+                  <span class="hash-monospace">UID: {{ wd.user.legacy_uid|slice:":10" }}...</span>
                 </div>
               </td>
               <td>
@@ -99,6 +99,7 @@
                       <input type="hidden" name="withdrawal_uuid" value="{{ wd.withdrawal_uuid }}">
                       <input type="hidden" name="action" value="approve">
                       <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                      <input type="text" name="provider_txid" required placeholder="Provider TxID (required)" aria-label="Provider transaction ID" style="padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); font-size: 12px;">
                       <button type="submit" class="btn-sm success" onclick="return confirm('Authorize disbursement of {{ wd.amount }} {{ wd.asset }} to {{ wd.address }}?')">Disburse</button>
                     </form>
                     <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ wd.withdrawal_uuid }}', '{{ wd.amount }} {{ wd.asset }} ({{ wd.user.email }})')">Reject & Refund</button>

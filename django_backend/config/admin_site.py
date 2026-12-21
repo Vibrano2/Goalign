@@ -8,17 +8,20 @@ from django.contrib import admin
 from django.urls import path
 from django.utils import timezone
 from django.shortcuts import render, redirect, get_object_or_404
-from django.http import JsonResponse, HttpResponse, HttpResponseRedirect, HttpResponseNotAllowed
+from django.http import JsonResponse, HttpResponse, HttpResponseForbidden, HttpResponseRedirect, HttpResponseNotAllowed
 from django.contrib import messages
 from django.db.models import Sum, Count, F, Q
 from django.db import transaction
 from django.views.decorators.http import require_POST
 
-from apps.authentication.models import GoalignAccount
+from apps.authentication.models import GoalignAccount, GoalignProfile
 from apps.trading.models import Order, Trade, Position, KYCApplication, P2POrder
 from apps.wallets.models import WithdrawalRequest, Balance
 from apps.ledger.models import LedgerTransaction, LedgerEntry
 from apps.audit.models import AuditLog
+from apps.audit.services import (
+    kyc_action_name, record_admin_action, withdrawal_action_name,
+)
 from apps.ledger.services import post_ledger_transaction
 
 
@@ -27,6 +30,29 @@ class GoalignSuperAdminSite(admin.AdminSite):
     site_title = "Goalign Admin Portal"
     index_title = "Super Admin Control Center & Financial Dashboard"
     index_template = "admin/index.html"
+
+
+    def _is_goalign_admin(self, request):
+        """Sensitive back-office actions require an explicit Goalign
+        admin grant (ADMIN/SUPERADMIN group or account is_admin), not
+        merely Django staff access."""
+        user = request.user
+        if not user.is_authenticated:
+            return False
+        if user.groups.filter(name__in=['ADMIN', 'SUPERADMIN']).exists():
+            return True
+        profile = (
+            GoalignProfile.objects.select_related('account')
+            .filter(user=user)
+            .first()
+        )
+        if profile and profile.account_id:
+            return bool(profile.account.is_admin)
+        if user.email:
+            return GoalignAccount.objects.filter(
+                email=user.email, is_admin=True
+            ).exists()
+        return False
 
     def get_urls(self):
         urls = super().get_urls()
@@ -403,6 +429,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return render(request, 'admin/compliance_reports.html', context)
 
     def compliance_download_view(self, request, report_type):
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
         start_date_str = request.GET.get('start_date')
         end_date_str = request.GET.get('end_date')
 
@@ -600,6 +628,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
     # Operational Action APIs (CSRF & Staff-Protected)
     # --------------------------------------------------------------------------
     def kyc_action_api(self, request):
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         app_id = request.POST.get('application_id')
@@ -609,33 +639,34 @@ class GoalignSuperAdminSite(admin.AdminSite):
         app = get_object_or_404(KYCApplication, id=app_id)
         account = app.user
 
-        if action == 'approve':
-            account.kyc_status = 'verified'
-            account.save(update_fields=['kyc_status'])
-            AuditLog.objects.create(
-                actor=request.user,
-                action='KYC_APPROVED',
-                target_type='GoalignAccount',
-                target_identifier=str(account.id),
-                metadata={'email': account.email, 'full_name': app.full_name}
-            )
-            messages.success(request, f"KYC Application for {account.email} approved successfully.")
-        elif action == 'reject':
-            account.kyc_status = 'rejected'
-            account.save(update_fields=['kyc_status'])
-            AuditLog.objects.create(
-                actor=request.user,
-                action='KYC_REJECTED',
-                target_type='GoalignAccount',
-                target_identifier=str(account.id),
-                metadata={'email': account.email, 'reason': reason}
-            )
-            messages.warning(request, f"KYC Application for {account.email} rejected. Reason: {reason or 'Incomplete documentation'}")
+        new_status = {'approve': 'verified', 'reject': 'rejected'}.get(action)
+        if new_status:
+            previous_status = account.kyc_status
+            with transaction.atomic():
+                account.kyc_status = new_status
+                account.save(update_fields=['kyc_status', 'updated_at'])
+                record_admin_action(
+                    request, kyc_action_name(new_status), 'GoalignAccount',
+                    str(account.id), target_account=account,
+                    metadata={
+                        'source': 'django_admin',
+                        'application_id': app.id,
+                        'before': {'kyc_status': previous_status},
+                        'after': {'kyc_status': new_status},
+                        'reason': reason,
+                    },
+                )
+            if action == 'approve':
+                messages.success(request, f"KYC Application for {account.email} approved successfully.")
+            else:
+                messages.warning(request, f"KYC Application for {account.email} rejected. Reason: {reason or 'Incomplete documentation'}")
 
         next_url = request.POST.get('next', '/admin/kyc-queue/')
         return redirect(next_url)
 
     def withdrawal_action_api(self, request):
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         wd_uuid = request.POST.get('withdrawal_uuid')
@@ -649,21 +680,41 @@ class GoalignSuperAdminSite(admin.AdminSite):
             return redirect(request.POST.get('next', '/admin/withdrawals-queue/'))
 
         if action == 'approve':
-            provider_tx = f"TX_ONCHAIN_{wd_uuid[:8].upper()}_{timezone.now().strftime('%s')}"
-            wd.status = 'completed'
-            wd.provider_txid = provider_tx
-            wd.save(update_fields=['status', 'provider_txid', 'updated_at'])
-
-            AuditLog.objects.create(
-                actor=request.user,
-                action='WITHDRAWAL_APPROVED',
-                target_type='WithdrawalRequest',
-                target_identifier=str(wd.withdrawal_uuid),
-                metadata={'amount': str(wd.amount), 'asset': wd.asset, 'txid': provider_tx}
-            )
+            # A real provider txid is required (same rule as the React
+            # admin API); never fabricate one.
+            provider_tx = str(
+                request.POST.get('provider_txid')
+                or request.POST.get('providerTxid')
+                or ''
+            ).strip()
+            if not provider_tx:
+                messages.error(request, 'Provider transaction ID is required to approve a withdrawal.')
+                return redirect(request.POST.get('next', '/admin/withdrawals-queue/'))
+            previous_status = wd.status
+            owner = GoalignAccount.objects.filter(id=wd.user_id).first()
+            with transaction.atomic():
+                wd.status = 'completed'
+                wd.provider_txid = provider_tx
+                wd.save(update_fields=['status', 'provider_txid', 'updated_at'])
+                record_admin_action(
+                    request, withdrawal_action_name('completed'),
+                    'WithdrawalRequest', str(wd.withdrawal_uuid),
+                    target_account=owner or wd.user_id,
+                    metadata={
+                        'source': 'django_admin',
+                        'before': {'status': previous_status},
+                        'after': {'status': 'completed'},
+                        'amount': str(wd.amount),
+                        'asset': wd.asset,
+                        'network': wd.network,
+                        'provider_txid': provider_tx,
+                    },
+                )
             messages.success(request, f"Withdrawal {wd.amount} {wd.asset} approved. TxID: {provider_tx}")
 
         elif action == 'reject':
+            previous_status = wd.status
+            owner = GoalignAccount.objects.filter(id=wd.user_id).first()
             with transaction.atomic():
                 wd.status = 'rejected'
                 wd.save(update_fields=['status', 'updated_at'])
@@ -679,18 +730,27 @@ class GoalignSuperAdminSite(admin.AdminSite):
                     ]
                 )
 
-                AuditLog.objects.create(
-                    actor=request.user,
-                    action='WITHDRAWAL_REJECTED',
-                    target_type='WithdrawalRequest',
-                    target_identifier=str(wd.withdrawal_uuid),
-                    metadata={'amount': str(wd.amount), 'asset': wd.asset, 'reason': reason}
+                record_admin_action(
+                    request, withdrawal_action_name('rejected'),
+                    'WithdrawalRequest', str(wd.withdrawal_uuid),
+                    target_account=owner or wd.user_id,
+                    metadata={
+                        'source': 'django_admin',
+                        'before': {'status': previous_status},
+                        'after': {'status': 'rejected'},
+                        'amount': str(wd.amount),
+                        'asset': wd.asset,
+                        'network': wd.network,
+                        'reason': reason,
+                    },
                 )
             messages.warning(request, f"Withdrawal {wd.amount} {wd.asset} rejected. Funds unlocked & refunded to user spot wallet.")
 
         return redirect(request.POST.get('next', '/admin/withdrawals-queue/'))
 
     def user_status_action_api(self, request):
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         user_id = request.POST.get('user_id')
@@ -699,36 +759,35 @@ class GoalignSuperAdminSite(admin.AdminSite):
 
         # Also find or sync Django User if exists
         from django.contrib.auth.models import User
-        auth_user = User.objects.filter(Q(email=account.email) | Q(username=f"firebase_{account.firebase_uid[:20]}")).first()
+        profile = GoalignProfile.objects.select_related('user').filter(account=account).first()
+        auth_user = profile.user if profile else User.objects.filter(email=account.email).first()
 
         if action == 'suspend':
             if auth_user:
                 auth_user.is_active = False
                 auth_user.save(update_fields=['is_active'])
-            AuditLog.objects.create(
-                actor=request.user,
-                action='USER_SUSPENDED',
-                target_type='GoalignAccount',
-                target_identifier=str(account.id),
-                metadata={'email': account.email}
+            record_admin_action(
+                request, 'USER_SUSPENDED', 'GoalignAccount',
+                str(account.id), target_account=account,
+                metadata={'source': 'django_admin'},
             )
             messages.error(request, f"User account {account.email} has been suspended.")
         elif action == 'activate':
             if auth_user:
                 auth_user.is_active = True
                 auth_user.save(update_fields=['is_active'])
-            AuditLog.objects.create(
-                actor=request.user,
-                action='USER_ACTIVATED',
-                target_type='GoalignAccount',
-                target_identifier=str(account.id),
-                metadata={'email': account.email}
+            record_admin_action(
+                request, 'USER_ACTIVATED', 'GoalignAccount',
+                str(account.id), target_account=account,
+                metadata={'source': 'django_admin'},
             )
             messages.success(request, f"User account {account.email} has been activated.")
 
         return redirect(request.POST.get('next', '/admin/authentication/goalignaccount/'))
 
     def p2p_dispute_action_api(self, request):
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         order_id = request.POST.get('order_id')
@@ -746,12 +805,12 @@ class GoalignSuperAdminSite(admin.AdminSite):
                 order.status = 'completed'
                 order.save(update_fields=['status', 'updated_at'])
 
-                AuditLog.objects.create(
-                    actor=request.user,
-                    action='P2P_DISPUTE_RELEASED_TO_BUYER',
-                    target_type='P2POrder',
-                    target_identifier=str(order.id),
+                record_admin_action(
+                    request, 'P2P_DISPUTE_RELEASED_TO_BUYER', 'P2POrder',
+                    str(order.id),
+                    target_account=order.buyer,
                     metadata={
+                        'source': 'django_admin',
                         'action': 'release_to_buyer',
                         'order_id': order.id,
                         'asset': order.asset,
@@ -769,12 +828,12 @@ class GoalignSuperAdminSite(admin.AdminSite):
                 order.status = 'canceled'
                 order.save(update_fields=['status', 'updated_at'])
 
-                AuditLog.objects.create(
-                    actor=request.user,
-                    action='P2P_DISPUTE_REFUNDED_TO_SELLER',
-                    target_type='P2POrder',
-                    target_identifier=str(order.id),
+                record_admin_action(
+                    request, 'P2P_DISPUTE_REFUNDED_TO_SELLER', 'P2POrder',
+                    str(order.id),
+                    target_account=order.seller,
                     metadata={
+                        'source': 'django_admin',
                         'action': 'refund_to_seller',
                         'order_id': order.id,
                         'asset': order.asset,

@@ -1,5 +1,4 @@
 import uuid
-import math
 from decimal import Decimal
 import logging
 from datetime import timedelta
@@ -8,14 +7,24 @@ from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
+
+from apps.authentication.identity import require_own_account
+from apps.authentication.permissions import IsGoalignAdmin
+from apps.authentication.services import mock_finance_enabled
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 
 from apps.authentication.models import GoalignAccount
 from apps.wallets.models import Balance, WithdrawalRequest
 from apps.wallets.views import resolve_goalign_account
 from apps.ledger.services import post_ledger_transaction, lock_funds, consume_locked_funds, unlock_funds, InsufficientFunds
+from apps.audit.models import AuditLog
+from apps.audit.services import (
+    ADMIN_FUND_USER, ADMIN_VIP_CHANGE, KYC_APPLICATION_VIEWED,
+    kyc_action_name, record_admin_action, sanitize_metadata,
+    withdrawal_action_name,
+)
 from .models import (
     Order, Trade, Position, OptionPosition,
     P2PAd, P2POrder, CopyAllocation, Stake, KYCApplication
@@ -41,7 +50,7 @@ def get_live_price(symbol):
 # SPOT TRADING VIEWS
 # ==============================================================================
 class TradeOrderView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
@@ -52,12 +61,12 @@ class TradeOrderView(APIView):
         amount_val = request.data.get('amount')
         idempotency_key = request.data.get('idempotencyKey') or str(uuid.uuid4())
 
-        if not user_id or not symbol or not side or not amount_val:
+        if not symbol or not side or not amount_val:
             return Response({'error': 'Missing required order parameters'}, status=status.HTTP_400_BAD_REQUEST)
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         quote_asset = 'USDT' if symbol.endswith('USDT') else 'USD'
         base_asset = symbol.replace(quote_asset, '')
@@ -144,11 +153,11 @@ class TradeOrderView(APIView):
             logger.error(f"Order placement error: {e}")
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-    def get(self, request, firebase_uid=None):
-        uid = firebase_uid or request.query_params.get('userId')
-        account = resolve_goalign_account(uid)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+    def get(self, request, user_id=None):
+        uid = user_id or request.query_params.get('userId')
+        account, error = require_own_account(request, uid)
+        if error:
+            return error
 
         orders = Order.objects.filter(user_id=account.id).order_by('-created_at')[:50]
         data = [
@@ -172,7 +181,7 @@ class TradeOrderView(APIView):
 # FUTURES TRADING VIEWS
 # ==============================================================================
 class FuturesOpenView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
@@ -181,12 +190,12 @@ class FuturesOpenView(APIView):
         leverage = int(request.data.get('leverage', 10))
         margin_val = request.data.get('margin')
 
-        if not user_id or not symbol or not side or not margin_val:
+        if not symbol or not side or not margin_val:
             return Response({'error': 'Missing required parameters'}, status=status.HTTP_400_BAD_REQUEST)
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         try:
             margin = Decimal(str(margin_val))
@@ -235,12 +244,12 @@ class FuturesOpenView(APIView):
 
 
 class FuturesPositionsView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account = resolve_goalign_account(firebase_uid)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         positions = Position.objects.filter(user_id=account.id, status='open').order_by('-created_at')
         data = [
@@ -262,15 +271,15 @@ class FuturesPositionsView(APIView):
 
 
 class FuturesCloseView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
         pos_id = request.data.get('position_id')
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         try:
             with transaction.atomic():
@@ -329,7 +338,7 @@ class FuturesCloseView(APIView):
 # OPTIONS TRADING VIEWS
 # ==============================================================================
 class OptionsChainView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [AllowAny]  # public, read-only market data
 
     def get(self, request, symbol):
         symbol = symbol.upper()
@@ -339,31 +348,16 @@ class OptionsChainView(APIView):
 
         strikes = [base_strike + (i * step) for i in range(-5, 6)]
 
-        def calc_greeks(strike, opt_type):
-            dist = strike - mark_price
-            z = -dist / (0.06 * mark_price if mark_price else 1000)
-            sigmoid = 1.0 / (1.0 + math.exp(-max(-8.0, min(8.0, z))))
-            delta = round(sigmoid, 3) if opt_type == 'call' else round(sigmoid - 1.0, 3)
-            gamma = round(math.exp(-0.5 * (z**2)) / (mark_price * 0.15 * math.sqrt(2 * math.pi)), 5)
-            theta = round(-mark_price * 0.0003, 2)
-            iv = round(52.5 + (abs(dist) / mark_price) * 18.0, 1)
-            return {'delta': delta, 'gamma': gamma, 'theta': theta, 'iv': f"{iv}%"}
-
         def calc_premium(strike, opt_type):
             dist = abs(strike - mark_price)
             itm = max(0, mark_price - strike) if opt_type == 'call' else max(0, strike - mark_price)
             time_val = max(10, (step * 2) - (dist * 0.5))
             prem = itm + time_val
             spread = prem * 0.02
-            greeks = calc_greeks(strike, opt_type)
             return {
                 'bid': max(0.1, round(prem - spread, 2)),
                 'ask': max(0.1, round(prem + spread, 2)),
-                'mark': max(0.1, round(prem, 2)),
-                'delta': greeks['delta'],
-                'gamma': greeks['gamma'],
-                'theta': greeks['theta'],
-                'iv': greeks['iv'],
+                'mark': max(0.1, round(prem, 2))
             }
 
         chain = [
@@ -374,7 +368,7 @@ class OptionsChainView(APIView):
 
 
 class OptionsTradeView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
@@ -383,9 +377,9 @@ class OptionsTradeView(APIView):
         strike_price_val = request.data.get('strike_price')
         size_val = request.data.get('size')
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         try:
             strike_price = Decimal(str(strike_price_val))
@@ -417,12 +411,7 @@ class OptionsTradeView(APIView):
                     status='open'
                 )
 
-            return Response({
-                'message': 'Option purchased successfully',
-                'positionId': pos.id,
-                'totalCost': float(premium),
-                'premium': float(premium)
-            }, status=status.HTTP_200_OK)
+            return Response({'message': 'Option purchased successfully', 'positionId': pos.id}, status=status.HTTP_200_OK)
         except InsufficientFunds:
             return Response({'error': 'Insufficient USDT balance for option premium'}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
@@ -430,12 +419,12 @@ class OptionsTradeView(APIView):
 
 
 class OptionsPositionsView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account = resolve_goalign_account(firebase_uid)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         positions = OptionPosition.objects.filter(user_id=account.id, status='open').order_by('-created_at')
         data = [
@@ -453,57 +442,16 @@ class OptionsPositionsView(APIView):
         ]
         return Response({'positions': data}, status=status.HTTP_200_OK)
 
-    def delete(self, request, firebase_uid):
-        account = resolve_goalign_account(firebase_uid)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
-
-        position_id = request.data.get('position_id') or request.query_params.get('position_id')
-        try:
-            with transaction.atomic():
-                pos = OptionPosition.objects.select_for_update().get(id=position_id, user_id=account.id, status='open')
-                mark_price = Decimal(str(get_live_price(pos.symbol)))
-                strike = pos.strike_price
-                size = pos.size
-
-                # Settle intrinsic payoff
-                if pos.type == 'call':
-                    payoff = max(Decimal('0'), mark_price - strike) * size
-                else:
-                    payoff = max(Decimal('0'), strike - mark_price) * size
-
-                if payoff > Decimal('0'):
-                    post_ledger_transaction(
-                        reference_id=f"OPT_CLOSE_{pos.id}_{uuid.uuid4().hex[:6]}",
-                        transaction_type='OPTION_SETTLE_PAYOUT',
-                        description=f'Closed {pos.type.upper()} on {pos.symbol} @ {mark_price}',
-                        entries=[
-                            {'user': account, 'account_type': 'spot', 'asset': 'USDT', 'direction': 'credit', 'amount': payoff},
-                            {'user': None, 'account_type': 'system_fees', 'asset': 'USDT', 'direction': 'debit', 'amount': payoff}
-                        ]
-                    )
-
-                pos.status = 'closed'
-                pos.save()
-
-            return Response({
-                'message': f'Option position #{pos.id} closed successfully',
-                'payoff': str(payoff),
-                'status': 'closed'
-            }, status=status.HTTP_200_OK)
-        except OptionPosition.DoesNotExist:
-            return Response({'error': 'Position not found or already closed'}, status=status.HTTP_404_NOT_FOUND)
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
-
 
 # ==============================================================================
 # P2P MARKETPLACE VIEWS
 # ==============================================================================
 class P2PSeedView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsGoalignAdmin]
 
     def post(self, request):
+        if not mock_finance_enabled():
+            return Response({'error': 'Mock seeding is disabled.'}, status=status.HTTP_403_FORBIDDEN)
         if P2PAd.objects.count() > 0:
             return Response({'message': 'P2P ads already exist'}, status=status.HTTP_200_OK)
 
@@ -534,7 +482,7 @@ class P2PSeedView(APIView):
 
 
 class P2PAdsView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [AllowAny]  # public, read-only market data
 
     def get(self, request):
         ad_type = request.query_params.get('type')
@@ -568,7 +516,7 @@ class P2PAdsView(APIView):
 
 
 class P2POrderView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
@@ -576,9 +524,9 @@ class P2POrderView(APIView):
         crypto_amount_val = request.data.get('crypto_amount')
         payment_method = request.data.get('payment_method', 'Bank Transfer')
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         try:
             ad = P2PAd.objects.get(id=ad_id, status='active')
@@ -601,60 +549,12 @@ class P2POrderView(APIView):
         )
         return Response({'message': 'P2P Order initiated', 'orderId': order.id, 'status': 'pending'}, status=status.HTTP_200_OK)
 
-    def patch(self, request):
-        order_id = request.data.get('order_id') or request.data.get('orderId')
-        action = request.data.get('action')  # 'mark_paid', 'release', 'dispute', 'cancel'
-        user_id = request.data.get('user_id') or request.data.get('userId') or request.data.get('firebaseUid')
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
-
-        order = P2POrder.objects.filter(id=order_id).first()
-        if not order:
-            return Response({'error': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
-
-        if action == 'mark_paid':
-            order.status = 'paid'
-            order.save()
-            return Response({'message': 'Order marked as paid. Awaiting seller confirmation.', 'status': 'paid'}, status=status.HTTP_200_OK)
-
-        elif action == 'release':
-            with transaction.atomic():
-                order.status = 'completed'
-                order.save()
-                # Credit buyer spot balance via Ledger
-                if order.buyer:
-                    post_ledger_transaction(
-                        reference_id=f"P2P_RELEASE_{order.id}",
-                        transaction_type='P2P_ESCROW_RELEASE',
-                        description=f'P2P Escrow release for Order #{order.id}',
-                        entries=[
-                            {'user': order.buyer, 'account_type': 'spot', 'asset': order.asset, 'direction': 'credit', 'amount': order.crypto_amount},
-                            {'user': None, 'account_type': 'system_escrow', 'asset': order.asset, 'direction': 'debit', 'amount': order.crypto_amount}
-                        ]
-                    )
-            return Response({'message': 'Crypto successfully released to buyer!', 'status': 'completed'}, status=status.HTTP_200_OK)
-
-        elif action == 'dispute':
-            reason = request.data.get('reason', 'Payment not verified')
-            order.status = 'disputed'
-            order.save()
-            return Response({'message': f'Dispute raised: {reason}. Queued for platform arbitration.', 'status': 'disputed'}, status=status.HTTP_200_OK)
-
-        elif action == 'cancel':
-            order.status = 'canceled'
-            order.save()
-            return Response({'message': 'Order canceled', 'status': 'canceled'}, status=status.HTTP_200_OK)
-
-        return Response({'error': 'Invalid action'}, status=status.HTTP_400_BAD_REQUEST)
-
-    def get(self, request, firebase_uid):
-        account = resolve_goalign_account(firebase_uid)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
-
-        orders = (P2POrder.objects.filter(buyer_id=account.id) | P2POrder.objects.filter(seller_id=account.id)).select_related('buyer', 'seller', 'ad').order_by('-created_at')[:50]
+        orders = P2POrder.objects.filter(buyer_id=account.id).order_by('-created_at') | P2POrder.objects.filter(seller_id=account.id).order_by('-created_at')
         data = [
             {
                 'id': o.id,
@@ -665,11 +565,9 @@ class P2POrderView(APIView):
                 'price': str(o.price),
                 'status': o.status,
                 'payment_method': o.payment_method,
-                'role': 'buyer' if o.buyer_id == account.id else 'seller',
-                'counterparty': (o.seller.display_name if o.buyer_id == account.id else o.buyer.display_name) if (o.seller and o.buyer) else 'Counterparty Trader',
                 'created_at': o.created_at.isoformat() if o.created_at else None
             }
-            for o in orders
+            for o in orders[:50]
         ]
         return Response({'orders': data}, status=status.HTTP_200_OK)
 
@@ -678,7 +576,7 @@ class P2POrderView(APIView):
 # COPY TRADING VIEWS
 # ==============================================================================
 class CopyTradingMastersView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [AllowAny]  # public, read-only market data
 
     def get(self, request):
         masters = [
@@ -690,12 +588,12 @@ class CopyTradingMastersView(APIView):
 
 
 class CopyTradingAllocationsView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account = resolve_goalign_account(firebase_uid)
-        if not account:
-            return Response({'allocations': []}, status=status.HTTP_200_OK)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         allocs = CopyAllocation.objects.filter(user_id=account.id, status='active')
         data = [
@@ -712,16 +610,16 @@ class CopyTradingAllocationsView(APIView):
 
 
 class CopyTradingCopyView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
         master_name = request.data.get('master_name')
         amount_val = request.data.get('amount')
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         try:
             amount = Decimal(str(amount_val))
@@ -746,15 +644,15 @@ class CopyTradingCopyView(APIView):
 
 
 class CopyTradingStopView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
         alloc_id = request.data.get('allocation_id')
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         try:
             with transaction.atomic():
@@ -771,7 +669,7 @@ class CopyTradingStopView(APIView):
 # EARN & STAKING VIEWS
 # ==============================================================================
 class EarnSubscribeView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
@@ -779,9 +677,9 @@ class EarnSubscribeView(APIView):
         amount_val = request.data.get('amount')
         apy_val = request.data.get('apy', '8.5')
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         try:
             amount = Decimal(str(amount_val))
@@ -807,12 +705,12 @@ class EarnSubscribeView(APIView):
 
 
 class EarnSubscriptionsView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account = resolve_goalign_account(firebase_uid)
-        if not account:
-            return Response({'subscriptions': []}, status=status.HTTP_200_OK)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         stakes = Stake.objects.filter(user_id=account.id, status='active')
         data = [
@@ -830,15 +728,15 @@ class EarnSubscriptionsView(APIView):
 
 
 class EarnRedeemView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
         stake_id = request.data.get('stake_id')
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         try:
             with transaction.atomic():
@@ -866,26 +764,26 @@ QUANTIFY_PLANS = [
 
 
 class InvestQuantifyPlansView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [AllowAny]  # public, read-only market data
 
     def get(self, request):
         return Response({'plans': QUANTIFY_PLANS}, status=status.HTTP_200_OK)
 
 
 class InvestQuantifyBuyView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        firebase_uid = request.data.get('firebaseUid') or request.data.get('user_id') or request.data.get('userId')
+        user_id = request.data.get('user_id') or request.data.get('userId')
         plan_id = request.data.get('planId')
         amount_val = request.data.get('amount')
 
-        if not firebase_uid or plan_id is None or amount_val is None:
+        if plan_id is None or amount_val is None:
             return Response({'error': 'Missing parameters'}, status=status.HTTP_400_BAD_REQUEST)
 
-        account = resolve_goalign_account(firebase_uid)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         plan = next((p for p in QUANTIFY_PLANS if p['id'] == int(plan_id)), None)
         if not plan:
@@ -918,12 +816,12 @@ class InvestQuantifyBuyView(APIView):
 
 
 class InvestPledgesView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account = resolve_goalign_account(firebase_uid)
-        if not account:
-            return Response({'pledges': []}, status=status.HTTP_200_OK)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         stakes = Stake.objects.filter(user_id=account.id, status='active').order_by('-created_at')
         now = timezone.now()
@@ -949,19 +847,19 @@ class InvestPledgesView(APIView):
 
 
 class InvestPledgeView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get('user_id') or request.data.get('userId') or request.data.get('firebaseUid')
+        user_id = request.data.get('user_id') or request.data.get('userId')
         asset = (request.data.get('asset') or 'USDT').upper()
         amount_val = request.data.get('amount')
 
-        if not user_id or not amount_val:
+        if not amount_val:
             return Response({'error': 'Invalid parameters'}, status=status.HTTP_400_BAD_REQUEST)
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         try:
             pledge_amount = Decimal(str(amount_val))
@@ -991,18 +889,18 @@ class InvestPledgeView(APIView):
 
 
 class InvestRedeemView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get('user_id') or request.data.get('userId') or request.data.get('firebaseUid')
+        user_id = request.data.get('user_id') or request.data.get('userId')
         stake_id = request.data.get('stake_id')
 
-        if not user_id or not stake_id:
+        if not stake_id:
             return Response({'error': 'Missing parameters'}, status=status.HTTP_400_BAD_REQUEST)
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         try:
             with transaction.atomic():
@@ -1044,28 +942,28 @@ class InvestRedeemView(APIView):
 # KYC & VIP VIEWS
 # ==============================================================================
 class KYCStatusView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account = resolve_goalign_account(firebase_uid)
-        if not account:
-            return Response({'status': 'unverified'}, status=status.HTTP_200_OK)
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
         return Response({'status': account.kyc_status}, status=status.HTTP_200_OK)
 
 
 class KYCRequestView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get('user_id') or request.data.get('userId') or request.data.get('firebaseUid')
+        user_id = request.data.get('user_id') or request.data.get('userId')
         full_name = request.data.get('full_name') or request.data.get('fullName')
         dob = request.data.get('date_of_birth') or request.data.get('dob') or '2000-01-01'
         address = request.data.get('address', 'N/A')
         id_doc = request.data.get('id_document') or request.data.get('idDocument') or 'base64_doc_placeholder'
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
         KYCApplication.objects.update_or_create(
             user=account,
@@ -1083,184 +981,369 @@ class KYCRequestView(APIView):
 
 
 class VIPStatusView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
-    def get(self, request, firebase_uid):
-        account = resolve_goalign_account(firebase_uid)
-        vip_level = account.vip_level if account else 0
+    def get(self, request, user_id):
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
+        vip_level = account.vip_level
         fee_rate = str(VIP_TAKER_FEES[min(vip_level, 5)])
-        daily_limit = (vip_level + 1) * 50000
-        monthly_limit = (vip_level + 1) * 500000
-        return Response({
-            'vip_level': vip_level,
-            'vipLevel': vip_level,
-            'taker_fee_rate': fee_rate,
-            'takerFeeRate': fee_rate,
-            'limits': {
-                'daily': f"${daily_limit:,.0f}",
-                'monthly': f"${monthly_limit:,.0f}"
-            }
-        }, status=status.HTTP_200_OK)
+        return Response({'vip_level': vip_level, 'taker_fee_rate': fee_rate}, status=status.HTTP_200_OK)
 
 
 class VIPUpgradeView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        user_id = request.data.get('user_id') or request.data.get('userId') or request.data.get('firebaseUid')
-        target_level = int(request.data.get('target_level') or request.data.get('targetLevel') or 1)
+        if not mock_finance_enabled():
+            return Response(
+                {'error': 'VIP level is set by the platform, not self-service.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        user_id = request.data.get('user_id') or request.data.get('userId')
+        try:
+            target_level = int(request.data.get('target_level', 1))
+        except (TypeError, ValueError):
+            return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
+        if not 0 <= target_level <= 5:
+            return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
 
-        account = resolve_goalign_account(user_id)
-        if not account:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account, error = require_own_account(request, user_id)
+        if error:
+            return error
 
-        account.vip_level = min(target_level, 5)
-        account.save()
-        return Response({
-            'message': f'Upgraded to VIP Level {account.vip_level}',
-            'vip_level': account.vip_level,
-            'vipLevel': account.vip_level
-        }, status=status.HTTP_200_OK)
+        account.vip_level = target_level
+        account.save(update_fields=['vip_level', 'updated_at'])
+        return Response({'message': f'Upgraded to VIP Level {account.vip_level}', 'vip_level': account.vip_level}, status=status.HTTP_200_OK)
 
 
 # ==============================================================================
 # BACKOFFICE ADMIN APIs
 # ==============================================================================
-class AdminUsersView(APIView):
-    permission_classes = [AllowAny]
+def _admin_page_params(request, default_size=25):
+    try:
+        page = max(1, int(request.query_params.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = int(request.query_params.get('page_size', default_size))
+    except (TypeError, ValueError):
+        page_size = default_size
+    return page, min(max(1, page_size), 100)
+
+
+def _paginate(qs, page, page_size):
+    total = qs.count()
+    offset = (page - 1) * page_size
+    return list(qs[offset:offset + page_size]), {
+        'count': total,
+        'page': page,
+        'page_size': page_size,
+        'pages': max(1, -(-total // page_size)),
+    }
+
+
+class AdminStatsView(APIView):
+    """GET /api/admin/stats — overview counts for the dashboard strip."""
+
+    permission_classes = [IsGoalignAdmin]
 
     def get(self, request):
-        accounts = list(GoalignAccount.objects.all().order_by('-created_at')[:100])
-        account_ids = [a.id for a in accounts]
-        
-        # Prefetch balances
-        all_balances = Balance.objects.filter(user_id__in=account_ids)
-        balances_by_user = {}
-        for b in all_balances:
-            balances_by_user.setdefault(b.user_id, []).append({
+        return Response({
+            'total_users': GoalignAccount.objects.count(),
+            'pending_withdrawals': WithdrawalRequest.objects.filter(status='pending').count(),
+            'pending_kyc': GoalignAccount.objects.filter(kyc_status='pending').count(),
+            'total_withdrawals': WithdrawalRequest.objects.count(),
+        }, status=status.HTTP_200_OK)
+
+
+class AdminUsersView(APIView):
+    """GET /api/admin/users?search=&kyc_status=&sort=newest|oldest&page=&page_size=
+
+    Response keeps the legacy {'users': [...]} shape and adds
+    count/page/page_size/pages. Balances are spot-only; the KYC
+    application document is NOT inlined here (see
+    AdminKycApplicationView) to keep list payloads small.
+    """
+
+    permission_classes = [IsGoalignAdmin]
+
+    def get(self, request):
+        accounts = GoalignAccount.objects.all()
+        search = (request.query_params.get('search') or '').strip()
+        if search:
+            query = Q(email__icontains=search) | Q(display_name__icontains=search)
+            if search.isdigit():
+                query |= Q(id=int(search))
+            accounts = accounts.filter(query)
+        kyc_status = (request.query_params.get('kyc_status') or '').strip()
+        if kyc_status:
+            if kyc_status not in ('unverified', 'pending', 'verified', 'rejected'):
+                return Response({'error': 'Invalid KYC status'}, status=status.HTTP_400_BAD_REQUEST)
+            accounts = accounts.filter(kyc_status=kyc_status)
+        ordering = 'created_at' if request.query_params.get('sort') == 'oldest' else '-created_at'
+        accounts = accounts.order_by(ordering, '-id')
+
+        page, page_size = _admin_page_params(request)
+        page_accounts, meta = _paginate(accounts, page, page_size)
+
+        balances = {}
+        for b in Balance.objects.filter(
+            user_id__in=[a.id for a in page_accounts], account_type='spot'
+        ).order_by('asset'):
+            balances.setdefault(b.user_id, []).append({
                 'asset': b.asset,
                 'available': str(b.available),
-                'locked': str(b.locked)
+                'locked': str(b.locked),
+                'total': str(b.total),
             })
-
-        # Prefetch KYC applications
-        all_kyc = KYCApplication.objects.filter(user_id__in=account_ids)
-        kyc_by_user = {}
-        for k in all_kyc:
-            kyc_by_user[k.user_id] = {
-                'id': k.id,
-                'full_name': k.full_name,
-                'date_of_birth': k.date_of_birth.isoformat() if hasattr(k.date_of_birth, 'isoformat') else str(k.date_of_birth),
-                'address': k.address,
-                'id_document_base64': k.id_document_base64,
-                'id_type': getattr(k, 'id_type', 'Passport/ID'),
-                'created_at': k.created_at.isoformat() if hasattr(k, 'created_at') and k.created_at else None
-            }
+        kyc_ids = set(KYCApplication.objects.filter(
+            user_id__in=[a.id for a in page_accounts]
+        ).values_list('user_id', flat=True))
 
         data = [
             {
                 'id': a.id,
-                'firebase_uid': a.firebase_uid,
                 'email': a.email,
                 'display_name': a.display_name,
                 'vip_level': a.vip_level,
                 'is_admin': a.is_admin,
                 'kyc_status': a.kyc_status,
+                'has_kyc_application': a.id in kyc_ids,
+                'balances': balances.get(a.id, []),
                 'web3_eth_address': a.web3_eth_address,
-                'created_at': a.created_at.isoformat() if a.created_at else None,
-                'balances': balances_by_user.get(a.id, []),
-                'kyc_application': kyc_by_user.get(a.id, None)
+                'created_at': a.created_at.isoformat() if a.created_at else None
             }
-            for a in accounts
+            for a in page_accounts
         ]
-        return Response({'users': data}, status=status.HTTP_200_OK)
+        return Response({'users': data, **meta}, status=status.HTTP_200_OK)
+
+
+class AdminKycApplicationView(APIView):
+    """GET /api/admin/user/<id>/kyc-application
+
+    Full application incl. the base64 ID document, fetched on demand
+    when an admin opens the review modal (admin-only)."""
+
+    permission_classes = [IsGoalignAdmin]
+
+    def get(self, request, userId):
+        account = resolve_goalign_account(userId)
+        if not account:
+            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        application = KYCApplication.objects.filter(user_id=account.id).first()
+        if not application:
+            return Response({'kyc_application': None}, status=status.HTTP_200_OK)
+        # Log the view (never the document contents) before disclosing
+        # the application; if the write fails the document is not sent.
+        record_admin_action(
+            request, KYC_APPLICATION_VIEWED, 'KYCApplication',
+            str(application.id), target_account=account,
+            metadata={
+                'source': 'react_admin_api',
+                'application_id': application.id,
+                'id_type': application.id_type,
+                'kyc_status': account.kyc_status,
+            },
+        )
+        return Response({'kyc_application': {
+            'full_name': application.full_name,
+            'date_of_birth': application.date_of_birth.isoformat() if application.date_of_birth else None,
+            'address': application.address,
+            'id_type': application.id_type,
+            'id_document_base64': application.id_document_base64,
+            'created_at': application.created_at.isoformat() if application.created_at else None,
+        }}, status=status.HTTP_200_OK)
 
 
 class AdminWithdrawalsView(APIView):
-    permission_classes = [AllowAny]
+    """GET /api/admin/withdrawals?status=&page=&page_size=
+
+    Legacy {'withdrawals': [...]} shape plus count/page metadata.
+    """
+
+    permission_classes = [IsGoalignAdmin]
 
     def get(self, request):
-        wds = list(WithdrawalRequest.objects.all().order_by('-created_at')[:100])
-        user_ids = [w.user_id for w in wds]
-        accounts = {a.id: a for a in GoalignAccount.objects.filter(id__in=user_ids)}
+        wds = WithdrawalRequest.objects.all().order_by('-created_at', '-id')
+        status_filter = (request.query_params.get('status') or '').strip()
+        if status_filter and status_filter != 'all':
+            if status_filter not in ('pending', 'processing', 'completed', 'rejected', 'failed'):
+                return Response({'error': 'Invalid status'}, status=status.HTTP_400_BAD_REQUEST)
+            wds = wds.filter(status=status_filter)
 
+        page, page_size = _admin_page_params(request)
+        page_wds, meta = _paginate(wds, page, page_size)
+        owners = {
+            a.id: a for a in GoalignAccount.objects.filter(
+                id__in=[w.user_id for w in page_wds]
+            )
+        }
         data = [
             {
                 'withdrawal_uuid': str(w.withdrawal_uuid),
                 'user_id': w.user_id,
-                'email': accounts.get(w.user_id).email if accounts.get(w.user_id) else f"User #{w.user_id}",
-                'display_name': accounts.get(w.user_id).display_name if accounts.get(w.user_id) else "Trader",
+                'email': owners[w.user_id].email if w.user_id in owners else None,
+                'display_name': owners[w.user_id].display_name if w.user_id in owners else None,
                 'asset': w.asset,
                 'amount': str(w.amount),
                 'address': w.address,
                 'network': w.network,
+                'payout_method': getattr(w, 'payout_method', 'crypto'),
+                'fiat_currency': getattr(w, 'fiat_currency', None),
+                'account_number': getattr(w, 'account_number', None),
+                'bank_code': getattr(w, 'bank_code', None),
+                'account_name': getattr(w, 'account_name', None),
                 'status': w.status,
                 'provider_txid': w.provider_txid,
                 'created_at': w.created_at.isoformat() if w.created_at else None
             }
-            for w in wds
+            for w in page_wds
         ]
-        return Response({'withdrawals': data}, status=status.HTTP_200_OK)
+        return Response({'withdrawals': data, **meta}, status=status.HTTP_200_OK)
 
 
 class AdminWithdrawalActionView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsGoalignAdmin]
 
     def post(self, request, uuid, action):
-        wd = WithdrawalRequest.objects.filter(withdrawal_uuid=uuid).first()
-        if not wd:
-            return Response({'error': 'Withdrawal request not found'}, status=status.HTTP_404_NOT_FOUND)
+        if action not in ('approve', 'reject'):
+            return Response({'error': 'Invalid action'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if action == 'approve':
-            wd.status = 'completed'
-            wd.provider_txid = f"tx_{uuid[:16]}"
-            wd.save()
-            return Response({'message': 'Withdrawal approved', 'status': 'completed'}, status=status.HTTP_200_OK)
-
-        elif action == 'reject':
-            with transaction.atomic():
-                wd.status = 'rejected'
-                wd.save()
-                # Refund user balance via Ledger
-                post_ledger_transaction(
-                    reference_id=f"WD_REFUND_{uuid}",
-                    transaction_type='WITHDRAWAL_REJECT_REFUND',
-                    description=f'Refund for rejected withdrawal {uuid}',
-                    entries=[
-                        {'user': wd.user_id, 'account_type': 'spot', 'asset': wd.asset, 'direction': 'credit', 'amount': wd.amount},
-                        {'user': None, 'account_type': 'system_withdrawals', 'asset': wd.asset, 'direction': 'debit', 'amount': wd.amount}
-                    ]
+        with transaction.atomic():
+            wd = (
+                WithdrawalRequest.objects.select_for_update()
+                .filter(withdrawal_uuid=uuid)
+                .first()
+            )
+            if not wd:
+                return Response({'error': 'Withdrawal request not found'}, status=status.HTTP_404_NOT_FOUND)
+            if wd.status != 'pending':
+                return Response(
+                    {'error': f'Withdrawal is already {wd.status}.'},
+                    status=status.HTTP_409_CONFLICT,
                 )
+
+            if action == 'approve':
+                # A real provider txid is required to complete a
+                # withdrawal (also enforced by a DB trigger); the old
+                # code fabricated one, which defeated that check.
+                provider_txid = str(
+                    request.data.get('provider_txid')
+                    or request.data.get('providerTxid')
+                    or ''
+                ).strip()
+                if not provider_txid:
+                    return Response(
+                        {'error': 'Provider transaction ID is required to approve a withdrawal.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                previous_status = wd.status
+                wd.status = 'completed'
+                wd.provider_txid = provider_txid
+                wd.save(update_fields=['status', 'provider_txid', 'updated_at'])
+                record_admin_action(
+                    request, withdrawal_action_name('completed'),
+                    'WithdrawalRequest', str(wd.withdrawal_uuid),
+                    target_account=GoalignAccount.objects.filter(id=wd.user_id).first() or wd.user_id,
+                    metadata={
+                        'source': 'react_admin_api',
+                        'before': {'status': previous_status},
+                        'after': {'status': 'completed'},
+                        'amount': str(wd.amount),
+                        'asset': wd.asset,
+                        'network': wd.network,
+                        'provider_txid': provider_txid,
+                    },
+                )
+                return Response({'message': 'Withdrawal approved', 'status': 'completed'}, status=status.HTTP_200_OK)
+
+            # reject: refund exactly once, to the owning account.
+            account = GoalignAccount.objects.filter(id=wd.user_id).first()
+            if not account:
+                return Response({'error': 'Withdrawal owner not found'}, status=status.HTTP_404_NOT_FOUND)
+            previous_status = wd.status
+            wd.status = 'rejected'
+            wd.save(update_fields=['status', 'updated_at'])
+            post_ledger_transaction(
+                reference_id=f"WD_REFUND_{uuid}",
+                transaction_type='WITHDRAWAL_REJECT_REFUND',
+                description=f'Refund for rejected withdrawal {uuid}',
+                entries=[
+                    {'user': account, 'account_type': 'spot', 'asset': wd.asset, 'direction': 'credit', 'amount': wd.amount},
+                    {'user': None, 'account_type': 'system_withdrawals', 'asset': wd.asset, 'direction': 'debit', 'amount': wd.amount}
+                ]
+            )
+            record_admin_action(
+                request, withdrawal_action_name('rejected'),
+                'WithdrawalRequest', str(wd.withdrawal_uuid),
+                target_account=account,
+                metadata={
+                    'source': 'react_admin_api',
+                    'before': {'status': previous_status},
+                    'after': {'status': 'rejected'},
+                    'amount': str(wd.amount),
+                    'asset': wd.asset,
+                    'network': wd.network,
+                    'reason': str(request.data.get('reason') or ''),
+                },
+            )
             return Response({'message': 'Withdrawal rejected and funds refunded to user spot wallet', 'status': 'rejected'}, status=status.HTTP_200_OK)
 
-        return Response({'error': 'Invalid action'}, status=status.HTTP_400_BAD_REQUEST)
+
+# Assets the wallet UI supports; admin funding is limited to these.
+ADMIN_FUND_ASSETS = ('USDT', 'BTC', 'ETH', 'SOL')
 
 
 class AdminFundUserView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsGoalignAdmin]
 
     def post(self, request, userId):
         account = resolve_goalign_account(userId)
         if not account:
             return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        asset = request.data.get('asset', 'USDT').upper()
-        amount = Decimal(str(request.data.get('amount', '1000')))
+        asset = str(request.data.get('asset', 'USDT')).upper()
+        if asset not in ADMIN_FUND_ASSETS:
+            return Response(
+                {'error': f"Unsupported asset. Choose one of: {', '.join(ADMIN_FUND_ASSETS)}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            amount = Decimal(str(request.data.get('amount', '1000')))
+            if amount <= 0 or amount.is_nan() or amount.is_infinite():
+                raise ValueError()
+        except Exception:
+            return Response({'error': 'Amount must be a positive number'}, status=status.HTTP_400_BAD_REQUEST)
 
-        post_ledger_transaction(
-            reference_id=f"ADMIN_FUND_{uuid.uuid4().hex[:12]}",
-            transaction_type='ADMIN_MANUAL_CREDIT',
-            description=f'Admin manual funding for {account.email}',
-            entries=[
-                {'user': account, 'account_type': 'spot', 'asset': asset, 'direction': 'credit', 'amount': amount},
-                {'user': None, 'account_type': 'system_deposits', 'asset': asset, 'direction': 'debit', 'amount': amount}
-            ]
-        )
+        reference_id = f"ADMIN_FUND_{uuid.uuid4().hex[:12]}"
+        with transaction.atomic():
+            post_ledger_transaction(
+                reference_id=reference_id,
+                transaction_type='ADMIN_MANUAL_CREDIT',
+                description=f'Admin manual funding for {account.email}',
+                entries=[
+                    {'user': account, 'account_type': 'spot', 'asset': asset, 'direction': 'credit', 'amount': amount},
+                    {'user': None, 'account_type': 'system_deposits', 'asset': asset, 'direction': 'debit', 'amount': amount}
+                ]
+            )
+            record_admin_action(
+                request, ADMIN_FUND_USER, 'GoalignAccount', str(account.id),
+                target_account=account,
+                metadata={
+                    'source': 'react_admin_api',
+                    'amount': str(amount),
+                    'asset': asset,
+                    'account_type': 'spot',
+                    'reference_id': reference_id,
+                },
+            )
         return Response({'message': f'Successfully credited {amount} {asset} to user'}, status=status.HTTP_200_OK)
 
 
 class AdminUserUpdateView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsGoalignAdmin]
 
     def post(self, request, userId, field):
         account = resolve_goalign_account(userId)
@@ -1268,12 +1351,101 @@ class AdminUserUpdateView(APIView):
             return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         if field == 'vip':
-            account.vip_level = int(request.data.get('vip_level', 0))
-            account.save()
-            return Response({'message': f'VIP updated to {account.vip_level}'}, status=status.HTTP_200_OK)
+            # Accept both 'vip_level' and the legacy frontend key 'level'.
+            raw_level = request.data.get('vip_level', request.data.get('level'))
+            try:
+                vip_level = int(raw_level)
+            except (TypeError, ValueError):
+                return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
+            if not 0 <= vip_level <= 5:
+                return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
+            previous_level = account.vip_level
+            with transaction.atomic():
+                account.vip_level = vip_level
+                account.save(update_fields=['vip_level', 'updated_at'])
+                record_admin_action(
+                    request, ADMIN_VIP_CHANGE, 'GoalignAccount',
+                    str(account.id), target_account=account,
+                    metadata={
+                        'source': 'react_admin_api',
+                        'before': {'vip_level': previous_level},
+                        'after': {'vip_level': vip_level},
+                    },
+                )
+            return Response({'message': f'VIP updated to {account.vip_level}', 'vip_level': account.vip_level}, status=status.HTTP_200_OK)
         elif field == 'kyc':
-            account.kyc_status = request.data.get('kyc_status', 'verified')
-            account.save()
-            return Response({'message': f'KYC status updated to {account.kyc_status}'}, status=status.HTTP_200_OK)
+            # Accept both 'kyc_status' and the legacy frontend key
+            # 'status'; no silent default (a missing status used to
+            # default to 'verified', approving rejected applications).
+            kyc_status = request.data.get('kyc_status', request.data.get('status'))
+            if kyc_status not in ('unverified', 'pending', 'verified', 'rejected'):
+                return Response({'error': 'Invalid KYC status'}, status=status.HTTP_400_BAD_REQUEST)
+            previous_status = account.kyc_status
+            with transaction.atomic():
+                account.kyc_status = kyc_status
+                account.save(update_fields=['kyc_status', 'updated_at'])
+                record_admin_action(
+                    request, kyc_action_name(kyc_status), 'GoalignAccount',
+                    str(account.id), target_account=account,
+                    metadata={
+                        'source': 'react_admin_api',
+                        'before': {'kyc_status': previous_status},
+                        'after': {'kyc_status': kyc_status},
+                        'reason': str(request.data.get('reason') or ''),
+                    },
+                )
+            return Response({'message': f'KYC status updated to {account.kyc_status}', 'kyc_status': account.kyc_status}, status=status.HTTP_200_OK)
 
         return Response({'error': 'Invalid field'}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class AdminAuditLogView(APIView):
+    """GET /api/admin/audit-log?action=&target_user=&page=&page_size=
+
+    Read-only, admin-only. ``target_user`` accepts a Goalign account
+    id or an email (substring, case-insensitive). There is deliberately
+    no create/update/delete endpoint: entries are append-only.
+    """
+
+    permission_classes = [IsGoalignAdmin]
+
+    def get(self, request):
+        entries = AuditLog.objects.select_related('actor').order_by('-timestamp', '-id')
+        action = (request.query_params.get('action') or '').strip()
+        if action:
+            entries = entries.filter(action=action)
+        target_user = (
+            request.query_params.get('target_user')
+            or request.query_params.get('target_account')
+            or ''
+        ).strip()
+        if target_user:
+            if target_user.isdigit():
+                entries = entries.filter(target_account_id=int(target_user))
+            else:
+                entries = entries.filter(metadata__target_email__icontains=target_user)
+
+        page, page_size = _admin_page_params(request)
+        page_entries, meta = _paginate(entries, page, page_size)
+        data = [
+            {
+                'id': e.id,
+                'timestamp': e.timestamp.isoformat() if e.timestamp else None,
+                'action': e.action,
+                'actor': {
+                    'id': e.actor_id,
+                    'username': e.actor.get_username() if e.actor else None,
+                    'email': e.actor.email if e.actor else None,
+                    'account_id': e.actor_account_id,
+                },
+                'target_type': e.target_type,
+                'target_identifier': e.target_identifier,
+                'target_account_id': e.target_account_id,
+                'metadata': sanitize_metadata(e.metadata or {}),
+                'ip_address': str(e.ip_address) if e.ip_address else None,
+                'user_agent': e.user_agent,
+                'request_id': e.request_id,
+            }
+            for e in page_entries
+        ]
+        return Response({'entries': data, **meta}, status=status.HTTP_200_OK)

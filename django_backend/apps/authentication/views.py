@@ -1,172 +1,279 @@
+"""Django-native JWT auth endpoints.
+
+Register/login issue SimpleJWT access + refresh tokens; the access token
+authenticates API requests (JWTAuthentication), refresh tokens rotate on
+use and are blacklisted on rotation/logout. Identity for every private
+endpoint is derived from the token's Django user via identity.py.
+"""
+import hashlib
 import logging
-from rest_framework.views import APIView
-from rest_framework.response import Response
+
+from django.contrib.auth import authenticate
+from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
-from django.contrib.auth.models import User
-from django.db import transaction
-from decimal import Decimal
+from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
+from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenRefreshView
 
-from apps.authentication.models import GoalignProfile, GoalignAccount
-from apps.wallets.models import Balance
+from apps.authentication.identity import get_request_account
+from apps.authentication.permissions import is_effective_admin
+from apps.authentication.models import GoalignAccount, GoalignProfile
+from apps.authentication.services import ensure_starter_balances
 
 logger = logging.getLogger(__name__)
 
-# Try importing firebase_admin for production token verification
-try:
-    import firebase_admin
-    from firebase_admin import auth as firebase_auth
-    FIREBASE_AVAILABLE = True
-except ImportError:
-    FIREBASE_AVAILABLE = False
+
+class AuthRateThrottle(AnonRateThrottle):
+    """Credential endpoints are ours now: throttle per IP (scope 'auth',
+    rate configured in REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'])."""
+
+    scope = 'auth'
 
 
-from apps.authentication.services import ensure_starter_balances
-from apps.authentication.authentication import decode_jwt_unverified
+def _account_payload(account, user=None):
+    return {
+        'id': account.id,
+        'legacy_uid': account.legacy_uid,
+        'email': account.email,
+        'display_name': account.display_name,
+        'vip_level': account.vip_level,
+        'is_admin': is_effective_admin(user, account) if user else account.is_admin,
+        'kyc_status': account.kyc_status,
+        'web3_eth_address': account.web3_eth_address,
+        'web3_sol_address': account.web3_sol_address,
+    }
+
+
+def _token_payload(user, account):
+    refresh = RefreshToken.for_user(user)
+    return {
+        'access': str(refresh.access_token),
+        'refresh': str(refresh),
+        'user': _account_payload(account, user),
+    }
+
+
+def _normalize_email(value):
+    return str(value or '').strip().lower()
+
+
+def _username_for_email(email):
+    # Django usernames cap at 150 chars; emails can be longer.
+    if len(email) <= 150:
+        return email
+    return 'u_' + hashlib.sha256(email.encode('utf-8')).hexdigest()[:24]
+
+
+def _ensure_account(user):
+    """Return the GoalignAccount for a Django user, provisioning the
+    account + profile link if missing (e.g. admin-created users)."""
+    account = None
+    profile = GoalignProfile.objects.select_related('account').filter(user=user).first()
+    if profile and profile.account_id:
+        account = profile.account
+    if account is None and user.email:
+        account = GoalignAccount.objects.filter(email=user.email).first()
+    if account is None:
+        account = GoalignAccount.objects.create(
+            email=user.email,
+            display_name=user.email.split('@')[0] if user.email else user.username,
+            vip_level=0,
+            kyc_status='unverified',
+        )
+        ensure_starter_balances(account.id)
+    if profile is None:
+        GoalignProfile.objects.create(user=user, account=account)
+    elif not profile.account_id:
+        profile.account = account
+        profile.save(update_fields=['account'])
+    return account
+
+
+class RegisterView(APIView):
+    """POST /api/auth/register {email, password, display_name?}
+
+    Creates the Django user, GoalignAccount, and profile link atomically
+    and returns access + refresh tokens with the account payload.
+    """
+
+    permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        email = _normalize_email(request.data.get('email'))
+        password = request.data.get('password') or ''
+        display_name = (
+            request.data.get('display_name') or request.data.get('displayName') or ''
+        )
+        display_name = str(display_name).strip()[:255] or email.split('@')[0]
+
+        try:
+            validate_email(email)
+        except ValidationError:
+            return Response(
+                {'error': 'Enter a valid email address.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not isinstance(password, str) or not password:
+            return Response(
+                {'error': 'Password is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        candidate = User(username=_username_for_email(email), email=email)
+        try:
+            validate_password(password, user=candidate)
+        except ValidationError as exc:
+            return Response(
+                {'error': ' '.join(exc.messages)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if (
+            User.objects.filter(email__iexact=email).exists()
+            or GoalignAccount.objects.filter(email__iexact=email).exists()
+        ):
+            return Response(
+                {'error': 'An account with this email already exists.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    username=_username_for_email(email),
+                    email=email,
+                    password=password,
+                )
+                account = GoalignAccount.objects.create(
+                    email=email,
+                    display_name=display_name,
+                    vip_level=0,
+                    kyc_status='unverified',
+                )
+                GoalignProfile.objects.create(user=user, account=account)
+                ensure_starter_balances(account.id)
+        except IntegrityError:
+            return Response(
+                {'error': 'An account with this email already exists.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(_token_payload(user, account), status=status.HTTP_201_CREATED)
+
+
+class LoginView(APIView):
+    """POST /api/auth/login {email, password}
+
+    Generic error on any failure so the endpoint does not reveal whether
+    an email is registered.
+    """
+
+    permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
+
+    def post(self, request):
+        email = _normalize_email(request.data.get('email'))
+        password = request.data.get('password') or ''
+        generic = Response(
+            {'error': 'Invalid email or password.'},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+        if not email or not isinstance(password, str) or not password:
+            return generic
+
+        user_record = User.objects.filter(email__iexact=email).first()
+        if user_record is None:
+            # Run a password hash anyway to keep timing uniform.
+            User().set_password(password)
+            return generic
+        user = authenticate(
+            request, username=user_record.username, password=password
+        )
+        if user is None or not user.is_active:
+            return generic
+
+        with transaction.atomic():
+            account = _ensure_account(user)
+        return Response(_token_payload(user, account), status=status.HTTP_200_OK)
+
+
+class RefreshView(TokenRefreshView):
+    """POST /api/auth/refresh {refresh} -> {access, refresh}
+
+    Rotation + blacklist-after-rotation are enabled in SIMPLE_JWT
+    settings, so each refresh token is single-use.
+    """
+
+    throttle_classes = [AuthRateThrottle]
+
+
+class LogoutView(APIView):
+    """POST /api/auth/logout {refresh} — blacklists the refresh token."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        refresh = request.data.get('refresh')
+        if not refresh:
+            return Response(
+                {'error': 'Refresh token is required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            token = RefreshToken(refresh)
+        except TokenError:
+            return Response(
+                {'error': 'Invalid or expired refresh token.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if str(token.get('user_id')) != str(request.user.pk):
+            return Response(
+                {'error': 'Refresh token does not belong to this user.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        token.blacklist()
+        return Response({'success': True}, status=status.HTTP_200_OK)
 
 
 class SyncUserView(APIView):
+    """POST /api/auth/sync — removed with the move to JWT auth.
+
+    Kept as a 410 so stale clients fail loudly instead of silently.
     """
-    POST /api/auth/sync
-    Synchronizes Firebase user with PostgreSQL database.
-    """
+
     permission_classes = [AllowAny]
 
     def post(self, request):
-        auth_header = request.META.get('HTTP_AUTHORIZATION', '')
-        uid = None
-        email = None
-        display_name = None
-
-        if auth_header.startswith('Bearer '):
-            token = auth_header.split('Bearer ')[1].strip()
-            if FIREBASE_AVAILABLE and token:
-                try:
-                    decoded = firebase_auth.verify_id_token(token)
-                    uid = decoded.get('uid')
-                    email = decoded.get('email')
-                    display_name = decoded.get('name')
-                except Exception as e:
-                    logger.warning(f"Firebase token verify failed or skipped: {e}")
-
-            if token and (not uid or not email):
-                unverified = decode_jwt_unverified(token)
-                if unverified:
-                    uid = uid or unverified.get('uid') or unverified.get('user_id') or unverified.get('sub')
-                    email = email or unverified.get('email')
-                    display_name = display_name or unverified.get('name')
-
-        # Fallback to request body if token decode was skipped (e.g., local dev)
-        if not uid:
-            uid = request.data.get('uid') or request.data.get('firebase_uid') or request.data.get('firebaseUid') or request.data.get('userId')
-        if not email:
-            email = request.data.get('email')
-        if not display_name:
-            display_name = request.data.get('displayName') or request.data.get('display_name')
-
-        if not uid or not email:
-            return Response(
-                {'error': 'Missing required user parameters (uid, email)'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        if not display_name:
-            display_name = email.split('@')[0]
-
-        with transaction.atomic():
-            # 1. Update or create GoalignAccount (PostgreSQL `users` table)
-            account, created = GoalignAccount.objects.get_or_create(
-                email=email,
-                defaults={
-                    'firebase_uid': uid,
-                    'display_name': display_name,
-                    'vip_level': 0,
-                    'is_admin': False,
-                    'kyc_status': 'unverified'
-                }
-            )
-            if not created:
-                updated = False
-                if account.firebase_uid != uid:
-                    account.firebase_uid = uid
-                    updated = True
-                if not account.display_name and display_name:
-                    account.display_name = display_name
-                    updated = True
-                if updated:
-                    account.save()
-
-            # 2. Update or create Django User & GoalignProfile
-            django_user, _ = User.objects.get_or_create(
-                username=email,
-                defaults={'email': email, 'first_name': display_name[:30]}
-            )
-            GoalignProfile.objects.get_or_create(
-                user=django_user,
-                defaults={'firebase_uid': uid}
-            )
-
-            # 3. Ensure starter balances for trading
-            if created:
-                ensure_starter_balances(account.id)
-
-        return Response({
-            'success': True,
-            'user': {
-                'id': account.id,
-                'firebase_uid': account.firebase_uid,
-                'email': account.email,
-                'display_name': account.display_name,
-                'vip_level': account.vip_level,
-                'is_admin': account.is_admin,
-                'kyc_status': account.kyc_status,
-                'web3_eth_address': account.web3_eth_address,
-                'web3_sol_address': account.web3_sol_address
-            }
-        }, status=status.HTTP_200_OK)
+        return Response(
+            {'error': 'This endpoint has been removed. Use /api/auth/login or /api/auth/register.'},
+            status=status.HTTP_410_GONE,
+        )
 
 
 class CurrentUserView(APIView):
     """
     GET /api/auth/me
-    Returns current authenticated user details.
+
+    Returns the authenticated caller's own account. Query parameters and
+    headers naming another user are ignored.
     """
-    permission_classes = [AllowAny]
+
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        user_id = (
-            request.query_params.get('userId') or
-            request.query_params.get('user_id') or
-            request.query_params.get('firebase_uid') or
-            request.query_params.get('firebaseUid') or
-            request.META.get('HTTP_X_USER_ID')
-        )
-        if not user_id and request.user.is_authenticated:
-            try:
-                profile = request.user.goalign_profile
-                user_id = profile.firebase_uid
-            except Exception:
-                user_id = request.user.username
-
-        if not user_id:
-            return Response({'error': 'Unauthorized'}, status=status.HTTP_401_UNAUTHORIZED)
-
-        try:
-            if str(user_id).isdigit():
-                account = GoalignAccount.objects.get(id=int(user_id))
-            else:
-                account = GoalignAccount.objects.get(firebase_uid=str(user_id))
-
-            return Response({
-                'id': account.id,
-                'firebase_uid': account.firebase_uid,
-                'email': account.email,
-                'display_name': account.display_name,
-                'vip_level': account.vip_level,
-                'is_admin': account.is_admin,
-                'kyc_status': account.kyc_status,
-                'web3_eth_address': account.web3_eth_address,
-                'web3_sol_address': account.web3_sol_address
-            })
-        except GoalignAccount.DoesNotExist:
-            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        account = get_request_account(request)
+        if account is None:
+            return Response(
+                {'error': 'Authentication required.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+        return Response(_account_payload(account, request.user), status=status.HTTP_200_OK)

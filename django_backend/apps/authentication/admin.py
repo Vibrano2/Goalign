@@ -4,7 +4,9 @@ from django.contrib.auth.models import User
 from django.utils.html import format_html
 from django.urls import reverse
 from .models import GoalignProfile, GoalignAccount
+from django.db import transaction
 from apps.audit.export import export_as_csv_action
+from apps.audit.services import ADMIN_VIP_CHANGE, kyc_action_name, record_admin_action
 
 class GoalignProfileInline(admin.StackedInline):
     model = GoalignProfile
@@ -19,21 +21,16 @@ admin.site.register(User, CustomUserAdmin)
 
 @admin.register(GoalignProfile)
 class GoalignProfileAdmin(admin.ModelAdmin):
-    list_display = ('user', 'firebase_uid_short')
-    search_fields = ('user__username', 'user__email', 'firebase_uid')
-    readonly_fields = ('firebase_uid',)
-
-    def firebase_uid_short(self, obj):
-        val = obj.firebase_uid or '-'
-        return format_html('<span style="font-family: monospace; font-size: 11px; color: #475569;" title="{}">{}...</span>', val, val[:20])
-    firebase_uid_short.short_description = "Firebase UID"
+    list_display = ('user', 'account')
+    search_fields = ('user__username', 'user__email', 'account__email')
+    readonly_fields = ('account',)
 
 @admin.register(GoalignAccount)
 class GoalignAccountAdmin(admin.ModelAdmin):
     list_display = ('id_formatted', 'email_cell', 'display_name', 'vip_badge', 'role_badge', 'kyc_status_badge', 'quick_actions', 'created_at')
     list_filter = ('vip_level', 'is_admin', 'kyc_status', 'created_at')
-    search_fields = ('email', 'display_name', 'firebase_uid', 'web3_eth_address')
-    readonly_fields = ('firebase_uid', 'web3_eth_address', 'created_at', 'updated_at')
+    search_fields = ('email', 'display_name', 'legacy_uid', 'web3_eth_address')
+    readonly_fields = ('legacy_uid', 'web3_eth_address', 'created_at', 'updated_at')
     actions = [export_as_csv_action("Export Selected Accounts to CSV", filename_prefix="goalign_accounts")]
 
     def id_formatted(self, obj):
@@ -71,3 +68,46 @@ class GoalignAccountAdmin(admin.ModelAdmin):
             return format_html('<a href="{}" style="background: #0077B6; color: white; padding: 2px 8px; border-radius: 4px; font-size: 11px; text-decoration: none; font-weight: 600;">Review KYC</a>', url)
         return "-"
     quick_actions.short_description = "Review Action"
+
+
+    def save_model(self, request, obj, form, change):
+        # Audit VIP/KYC/admin-flag edits made through the change form,
+        # same actions as the React admin API.
+        old = None
+        if change:
+            old = GoalignAccount.objects.filter(id=obj.id).first()
+        with transaction.atomic():
+            super().save_model(request, obj, form, change)
+            if old is None:
+                return
+            if old.vip_level != obj.vip_level:
+                record_admin_action(
+                    request, ADMIN_VIP_CHANGE, 'GoalignAccount', str(obj.id),
+                    target_account=obj,
+                    metadata={
+                        'source': 'django_admin_change_form',
+                        'before': {'vip_level': old.vip_level},
+                        'after': {'vip_level': obj.vip_level},
+                    },
+                )
+            if old.kyc_status != obj.kyc_status:
+                record_admin_action(
+                    request, kyc_action_name(obj.kyc_status),
+                    'GoalignAccount', str(obj.id), target_account=obj,
+                    metadata={
+                        'source': 'django_admin_change_form',
+                        'before': {'kyc_status': old.kyc_status},
+                        'after': {'kyc_status': obj.kyc_status},
+                    },
+                )
+            if old.is_admin != obj.is_admin:
+                record_admin_action(
+                    request,
+                    'ADMIN_GRANTED' if obj.is_admin else 'ADMIN_REVOKED',
+                    'GoalignAccount', str(obj.id), target_account=obj,
+                    metadata={
+                        'source': 'django_admin_change_form',
+                        'before': {'is_admin': old.is_admin},
+                        'after': {'is_admin': obj.is_admin},
+                    },
+                )

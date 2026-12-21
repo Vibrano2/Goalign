@@ -8,14 +8,16 @@ services:
     environment:
       POSTGRES_DB: ${PGDATABASE:-goalign_db}
       POSTGRES_USER: ${PGUSER:-goalign_user}
-      POSTGRES_PASSWORD: ${PGPASSWORD:-goalign_secure_pwd_2026}
+      POSTGRES_PASSWORD: ${PGPASSWORD:?PGPASSWORD must be set}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./django_backend/sql/schema.sql:/docker-entrypoint-initdb.d/00-schema.sql:ro
       - ./django_backend/sql/01-ledger-system.sql:/docker-entrypoint-initdb.d/01-ledger.sql:ro
       - ./django_backend/sql/02-phase1-1-hardening.sql:/docker-entrypoint-initdb.d/02-hardening.sql:ro
+      - ./django_backend/sql/03-jwt-auth-legacy-uid.sql:/docker-entrypoint-initdb.d/03-jwt-auth.sql:ro
+      - ./django_backend/sql/05-ivorypay.sql:/docker-entrypoint-initdb.d/05-ivorypay.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-goalign_user} -d ${PGDATABASE:-goalign_db}"]
       interval: 5s
@@ -30,15 +32,21 @@ services:
     restart: always
     environment:
       - DJANGO_SETTINGS_MODULE=config.settings.production
-      - SECRET_KEY=${SECRET_KEY:-goalign-prod-super-secret-key-change-in-env}
+      - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set}
       - DEBUG=False
       - PGDATABASE=${PGDATABASE:-goalign_db}
       - PGUSER=${PGUSER:-goalign_user}
-      - PGPASSWORD=${PGPASSWORD:-goalign_secure_pwd_2026}
+      - PGPASSWORD=${PGPASSWORD:?PGPASSWORD must be set}
       - PGHOST=db
       - PGPORT=5432
-      - CORS_ALLOW_ALL_ORIGINS=True
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:?ALLOWED_HOSTS must be set}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS must be set}
       - ENABLE_MOCK_FINANCE=False
+      - IVORYPAY_ENABLED=${IVORYPAY_ENABLED:-false}
+      - IVORYPAY_SECRET_KEY=${IVORYPAY_SECRET_KEY:-}
+      - IVORYPAY_ENVIRONMENT=${IVORYPAY_ENVIRONMENT:-TEST}
+      - IVORYPAY_BASE_URL=${IVORYPAY_BASE_URL:-https://api.ivorypay.io/api/v1}
+      - IVORYPAY_BASE_FIAT=${IVORYPAY_BASE_FIAT:-NGN}
     ports:
       - "8000:8000"
     depends_on:

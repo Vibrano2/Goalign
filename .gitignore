@@ -20,7 +20,6 @@ __pycache__/
 # Build Outputs
 dist/
 build/
-.firebase/
 
 # Editor / OS
 .DS_Store
