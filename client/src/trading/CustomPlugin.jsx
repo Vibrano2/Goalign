@@ -353,16 +353,20 @@ class MyCustomPanePrimitive {
     updateAllViews() {}
 
     paneViews() {
+        // lightweight-charts v5: renderer is a METHOD returning the
+        // renderer object (IPanePrimitivePaneView.renderer()), not a
+        // plain object property -- the object shape crashed with
+        // "this.Yh.renderer is not a function".
         return [
             {
-                renderer: {
+                renderer: () => ({
                     draw: target => {
                         // target is an instance of CanvasRenderingTarget2D
                         target.useMediaCoordinateSpace(scope => {
                             myRenderingFunction(scope);
                         });
                     },
-                },
+                }),
             },
         ];
     }

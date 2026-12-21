@@ -42,6 +42,16 @@ class AuthRateThrottle(AnonRateThrottle):
     scope = 'auth'
 
 
+class RefreshRateThrottle(AnonRateThrottle):
+    """Refresh gets its own, higher per-IP budget: session restore
+    refreshes on every page load/reload, so sharing the 10/min
+    credential budget logged active users out with 429s (page-test
+    retest). Refresh tokens are high-entropy and single-use
+    (rotation + blacklist), so this stays a bounded abuse limit."""
+
+    scope = 'auth_refresh'
+
+
 def _account_payload(account, user=None):
     return {
         'id': account.id,
@@ -237,7 +247,7 @@ class RefreshView(TokenRefreshView):
     settings, so each refresh token is single-use.
     """
 
-    throttle_classes = [AuthRateThrottle]
+    throttle_classes = [RefreshRateThrottle]
 
 
 class LogoutView(APIView):

@@ -346,3 +346,72 @@ class P2PEscrowTests(TestCase):
         order.refresh_from_db()
         self.assertEqual(order.status, 'pending')
         self.assertEqual(balance(self.buyer_id).available, Decimal('0'))
+
+
+class MarketKlineProxyTests(TestCase):
+    """Chart-history proxy: allowlisted params only, authenticated,
+    upstream mocked (no network in tests)."""
+
+    URL = '/api/market/kline'
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        tokens = register(self.client, 'market@example.com')
+        auth(self.client, tokens)
+
+    def test_requires_auth(self):
+        anon = APIClient()
+        response = anon.get(self.URL, {
+            'category': 'spot', 'symbol': 'BTCUSDT', 'interval': '1'})
+        self.assertEqual(response.status_code, 401)
+
+    def test_rejects_non_allowlisted_params(self):
+        from unittest.mock import patch
+        with patch('apps.trading.market.fetch_bybit_kline') as fetch:
+            for params in (
+                {'category': 'inverse', 'symbol': 'BTCUSDT', 'interval': '1'},
+                {'category': 'spot', 'symbol': '../../etc', 'interval': '1'},
+                {'category': 'spot', 'symbol': 'BTCUSDT', 'interval': '7'},
+                {'category': 'spot', 'symbol': 'BTCUSDT',
+                 'interval': '1', 'limit': '99999'},
+                {'category': 'spot', 'symbol': 'BTCUSDT',
+                 'interval': '1', 'limit': 'abc'},
+            ):
+                response = self.client.get(self.URL, params)
+                self.assertEqual(response.status_code, 400, params)
+            fetch.assert_not_called()
+
+    def test_proxies_and_caches_upstream_payload(self):
+        from unittest.mock import patch
+        payload = {'retCode': 0, 'result': {'list': [
+            ['1700000000000', '1', '2', '0.5', '1.5', '10', '15']]}}
+        with patch('apps.trading.market.fetch_bybit_kline',
+                   return_value=payload) as fetch:
+            params = {'category': 'spot', 'symbol': 'btcusdt',
+                      'interval': '60', 'limit': '200'}
+            first = self.client.get(self.URL, params)
+            second = self.client.get(self.URL, params)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.data['result']['list'][0][4], '1.5')
+        self.assertEqual(second.status_code, 200)
+        fetch.assert_called_once_with('spot', 'BTCUSDT', '60', 200)
+
+    def test_upstream_failure_is_502_not_crash(self):
+        from unittest.mock import patch
+        with patch('apps.trading.market.fetch_bybit_kline',
+                   return_value=None):
+            response = self.client.get(self.URL, {
+                'category': 'linear', 'symbol': 'BTCUSDT',
+                'interval': '1'})
+        self.assertEqual(response.status_code, 502)
+        self.assertIn('error', response.data)
+
+    def test_upstream_error_code_is_502(self):
+        from unittest.mock import patch
+        with patch('apps.trading.market.fetch_bybit_kline',
+                   return_value={'retCode': 10001, 'retMsg': 'bad'}):
+            response = self.client.get(self.URL, {
+                'category': 'spot', 'symbol': 'NOPEUSDT',
+                'interval': '1'})
+        self.assertEqual(response.status_code, 502)

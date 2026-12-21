@@ -65,7 +65,13 @@ export function refreshAccessToken() {
         body: JSON.stringify({ refresh }),
       });
       if (!res.ok) {
-        clearTokens();
+        // Only a definitive rejection (400/401: expired, invalid or
+        // blacklisted token) destroys the session. A 429 or 5xx is
+        // transient -- clearing here logged users out on rate-limit
+        // or a brief backend hiccup.
+        if (res.status === 400 || res.status === 401) {
+          clearTokens();
+        }
         return null;
       }
       const data = await res.json();

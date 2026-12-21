@@ -154,3 +154,11 @@ account existence).
   admin verification. Withdrawals are crypto-only, admin-approved
   with the external payout txid recorded.
 - VIP levels are 0–5, granted by an admin; there is no VIP purchase.
+- Chart history (Trade/Futures) is proxied by the backend at
+  `GET /api/market/kline` (authenticated, allowlisted Bybit public
+  kline params, cached 10s). No web-server rewrite is needed, but
+  the Python app must be able to make outbound HTTPS requests to
+  `api.bybit.com`; if the host blocks outbound traffic the pages
+  show "Chart history unavailable" instead of crashing. Live
+  ticker/order-book updates use a direct browser WebSocket to
+  `stream.bybit.com`.

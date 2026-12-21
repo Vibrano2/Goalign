@@ -102,6 +102,8 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {
         # Per-IP limit for credential endpoints (register/login/refresh).
         'auth': '10/min',
+        # Refresh: session restore hits this on every page load.
+        'auth_refresh': '60/min',
         # Per-IP limit for unauthenticated forgot/reset (audit C1);
         # per-account OTP attempt limits apply on top of this.
         'password_reset': '10/min',
@@ -110,6 +112,8 @@ REST_FRAMEWORK = {
         'otp_verify': '10/min',
         'two_factor': '10/min',
         'two_factor_disable': '5/min',
+        # Per-user limit for the Bybit kline proxy (chart history).
+        'market_data': '120/min',
     },
 }
 

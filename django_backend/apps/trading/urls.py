@@ -1,4 +1,5 @@
 from django.urls import path
+from .market import MarketKlineView
 from .views import (
     TradeOrderView, TradeOrderCancelView,
     FuturesOpenView, FuturesPositionsView, FuturesCloseView,
@@ -16,6 +17,10 @@ from .views import (
 )
 
 urlpatterns = [
+    # Public market data (Bybit kline proxy for chart history)
+    path('market/kline', MarketKlineView.as_view(), name='market_kline'),
+    path('market/kline/', MarketKlineView.as_view(), name='market_kline_slash'),
+
     # Spot Trading
     path('trade/order', TradeOrderView.as_view(), name='trade_order'),
     path('trade/order/', TradeOrderView.as_view(), name='trade_order_slash'),

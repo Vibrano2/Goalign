@@ -828,3 +828,21 @@ class AuthHardeningTests(TestCase):
             for _ in range(12)
         ]
         self.assertIn(429, statuses)
+
+
+class RefreshThrottleTests(TestCase):
+    """Session restore refreshes on every page load, so refresh must
+    not share the 10/min credential throttle (page-test retest:
+    active users were logged out by 429s)."""
+
+    def test_repeated_refreshes_not_throttled_at_credential_rate(self):
+        client = APIClient()
+        response = register(client, 'refresh-throttle@example.com')
+        self.assertEqual(response.status_code, 201, response.data)
+        cache.clear()
+        refresh = response.data['refresh']
+        for _ in range(15):
+            response = client.post(
+                '/api/auth/refresh', {'refresh': refresh}, format='json')
+            self.assertEqual(response.status_code, 200, response.data)
+            refresh = response.data['refresh']
