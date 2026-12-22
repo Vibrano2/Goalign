@@ -103,7 +103,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
     setError('');
     setMessage('');
     if (isShared && (!amount || Number(amount) <= 0)) {
-      setError('Enter the amount you sent so admin can validate your deposit.');
+      setError('Enter the amount you sent.');
       return;
     }
     if (amount && Number(amount) <= 0) {
@@ -137,7 +137,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
       } else {
         const dep = data.deposit || {};
         if (dep.verification_status === 'admin_review') {
-          setMessage('Deposit submitted for admin validation. It will appear in your balance after admin validates it.');
+          setMessage('Deposit submitted. It will appear in your balance after validation.');
         } else if (dep.credited) {
           setMessage(`Deposit verified on-chain and credited: ${dep.verified_amount} ${dep.asset}.`);
         } else if (dep.verification_status === 'failed') {
@@ -164,7 +164,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
       </h3>
       <p className="text-xs text-secondary mb-4">
         {isShared
-          ? 'Send funds to the address below, then tell us the amount and a reference. Admin validates your deposit before it appears in your balance.'
+          ? 'Send funds to the address below, then tell us the amount and a reference. Your deposit will appear in your balance after validation.'
           : "Send funds to your unique deposit address below — that's it. Your deposit is detected automatically and credited after 3 confirmations, for the amount actually received. No transaction ID needed."}
       </p>
 
@@ -190,7 +190,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
             <div className="text-secondary mt-1">{activeChannel.note}</div>
             {isShared ? (
               <div className="text-amber-700 font-medium mt-1">
-                After sending, enter the amount and reference below. Admin validates your deposit before it appears in your balance.
+                After sending, enter the amount and reference below. Your deposit will appear in your balance after validation.
               </div>
             ) : activeChannel.auto_detect ? (
               <div className="text-emerald-700 font-medium mt-1">
@@ -345,7 +345,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
                 disabled={submitting || !isAvailable}
                 className="bg-primary text-white px-5 py-2.5 rounded-lg text-sm font-semibold hover:opacity-90 disabled:opacity-50"
               >
-                {submitting ? 'Submitting...' : !isAvailable ? 'Coming Soon' : isShared ? 'Submit for admin validation' : 'Check this transaction'}
+                {submitting ? 'Submitting...' : !isAvailable ? 'Coming Soon' : isShared ? 'Submit deposit' : 'Check this transaction'}
               </button>
             </div>
           </>
@@ -360,7 +360,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
 
       {deposits.length === 0 && (
         <p className="mt-4 text-xs text-secondary">
-          No deposits yet. Send to the address above{isShared ? ', then submit the amount and reference for admin validation' : ''} and it will appear here as pending.
+          No deposits yet. Send to the address above{isShared ? ', then submit the amount and reference' : ''} and it will appear here as pending.
         </p>
       )}
       {deposits.length > 0 && (
@@ -409,7 +409,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
                         {d.status === 'approved'
                           ? 'credited'
                           : d.verification_status === 'admin_review'
-                            ? 'pending admin review'
+                            ? 'pending validation'
                             : d.verification_status === 'failed'
                               ? 'verification failed'
                               : `pending ${d.confirmations ?? 0}/${d.required_confirmations ?? 3}`}
