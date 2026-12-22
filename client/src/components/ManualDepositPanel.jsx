@@ -21,12 +21,22 @@ const ASSET_DEFAULT_NETWORK = {
   BNB: 'BEP20',
 };
 
-export default function ManualDepositPanel() {
+export default function ManualDepositPanel({ initialAsset } = {}) {
   const { user } = useAuthStore();
   const [channels, setChannels] = useState([]);
   const [deposits, setDeposits] = useState([]);
-  const [asset, setAsset] = useState('BTC');
-  const [network, setNetwork] = useState('BTC');
+  const preselected =
+    initialAsset && ASSET_DEFAULT_NETWORK[initialAsset] ? initialAsset : 'BTC';
+  const [asset, setAsset] = useState(preselected);
+  const [network, setNetwork] = useState(ASSET_DEFAULT_NETWORK[preselected]);
+
+  // Coin tapped in the wallet list preselects the deposit asset.
+  useEffect(() => {
+    if (initialAsset && ASSET_DEFAULT_NETWORK[initialAsset]) {
+      setAsset(initialAsset);
+      setNetwork(ASSET_DEFAULT_NETWORK[initialAsset]);
+    }
+  }, [initialAsset]);
   const [amount, setAmount] = useState('');
   const [txReference, setTxReference] = useState('');
   const [proofNote, setProofNote] = useState('');

@@ -44,7 +44,7 @@ function App() {
       <Router>
         <ScrollToTop />
         <div className="app-container min-h-screen bg-[#070B19] flex flex-col">
-          <main className="flex-1">
+          <main className="flex-1 min-w-0 w-full max-w-full">
             <Routes>
               <Route path="/login" element={<Login />} />
               <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -60,7 +60,7 @@ function App() {
   return (
     <Router>
       <ScrollToTop />
-        <div className="app-container min-h-screen bg-background flex flex-col pb-16 md:pb-0">
+        <div className="app-container min-h-screen bg-background flex flex-col pb-16 md:pb-0 w-full max-w-full min-w-0 overflow-x-clip">
           <Navigation />
           <main className="flex-1">
             <Routes>

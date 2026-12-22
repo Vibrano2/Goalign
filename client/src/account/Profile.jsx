@@ -3,10 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import useAuthStore from '../store/useAuthStore';
 import { API_BASE_URL } from '../utils/api';
 import { 
-  User, ShieldCheck, ShieldAlert, Key, Smartphone, Crown,
+  ShieldCheck, ShieldAlert, Key, Smartphone, Crown,
   Copy, Check, LogOut, ArrowRight, CheckCircle2, AlertTriangle,
-  X, RefreshCw, Lock, Zap, ExternalLink, Settings, Wallet
+  X, RefreshCw, Lock, Zap, Wallet, LifeBuoy, ChevronRight
 } from 'lucide-react';
+import useWalletBalances from '../hooks/useWalletBalances';
+import { formatUSD } from '../utils/balances';
 import SecurityVerificationPanel from '../components/SecurityVerificationPanel';
 import { getAccessToken, setTokens } from '../utils/authTokens.js';
 
@@ -14,9 +16,11 @@ export default function Profile() {
   const { user, profile, logout } = useAuthStore();
   const navigate = useNavigate();
 
-  const [kycStatus, setKycStatus] = useState('unverified');
+  const [kycStatus, setKycStatus] = useState(null);
+  const [securityStatus, setSecurityStatus] = useState(null);
   const [vipLevel, setVipLevel] = useState(profile?.vip_level || 0);
-  const [balances, setBalances] = useState({ spot: 0, futures: 0 });
+  // Same shared balance calculation as Wallet and Home.
+  const { valuation, isLoading: balancesLoading, priceError } = useWalletBalances(user);
   const [copiedUid, setCopiedUid] = useState(false);
   const [toast, setToast] = useState(null);
 
@@ -38,10 +42,12 @@ export default function Profile() {
   const fetchProfileData = async () => {
     if (!user) return;
     try {
-      const [kycRes, vipRes, balRes] = await Promise.all([
+      const [kycRes, vipRes, secRes] = await Promise.all([
         fetch(`${API_BASE_URL}/api/kyc/status/${user.uid}`),
         fetch(`${API_BASE_URL}/api/vip/status/${user.uid}`),
-        fetch(`${API_BASE_URL}/api/wallet/balances/${user.uid}`)
+        fetch(`${API_BASE_URL}/api/auth/security`, {
+          headers: { Authorization: `Bearer ${getAccessToken()}` },
+        })
       ]);
 
       const kycData = await kycRes.json();
@@ -52,17 +58,9 @@ export default function Profile() {
         setVipLevel(vipData.vipLevel ?? vipData.vip_level ?? 0);
       }
 
-      const balData = await balRes.json();
-      if (balData?.balances) {
-        let spot = 0;
-        let futures = 0;
-        balData.balances.forEach(b => {
-          if (b.asset === 'USDT') {
-            if (b.account_type === 'spot') spot = parseFloat(b.available || 0);
-            if (b.account_type === 'futures') futures = parseFloat(b.available || 0);
-          }
-        });
-        setBalances({ spot, futures });
+      if (secRes.ok) {
+        const secData = await secRes.json();
+        setSecurityStatus(secData);
       }
     } catch (err) {
       console.error('Failed to load profile details:', err);
@@ -131,7 +129,7 @@ export default function Profile() {
   const isAdmin = Boolean(user?.isAdmin || user?.is_admin || profile?.is_admin);
 
   return (
-    <div className="min-h-screen bg-[#070B19] text-white p-4 md:p-6 pb-24 font-sans">
+    <div className="min-h-screen bg-[#070B19] text-white p-4 md:p-6 pb-24 font-sans w-full max-w-full overflow-x-clip">
       {/* Toast Notification */}
       {toast && (
         <div className={`fixed top-5 right-5 z-50 flex items-center gap-3 px-5 py-3 rounded-xl shadow-2xl backdrop-blur-md border ${
@@ -145,7 +143,7 @@ export default function Profile() {
         </div>
       )}
 
-      <div className="max-w-4xl mx-auto space-y-6">
+      <div className="max-w-4xl mx-auto space-y-6 w-full min-w-0">
         
         {/* Profile Card Header */}
         <div className="bg-[#0D152D] rounded-2xl p-6 md:p-8 border border-slate-800 shadow-2xl relative overflow-hidden">
@@ -229,26 +227,35 @@ export default function Profile() {
 
         {/* Portfolio Balance Summary */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="bg-[#0D152D] rounded-2xl border border-slate-800 p-5 shadow-lg">
+          <button
+            type="button"
+            onClick={() => navigate('/wallet')}
+            className="bg-[#0D152D] rounded-2xl border border-slate-800 p-5 shadow-lg text-left min-w-0 hover:border-[#00B4D8]/50 transition"
+          >
             <div className="flex items-center gap-2 text-xs text-slate-400 mb-1">
               <Wallet className="w-4 h-4 text-[#00B4D8]" />
-              Spot Wallet Available
+              Total Balance
             </div>
-            <div className="text-xl font-black text-white font-mono">${balances.spot.toFixed(2)} USDT</div>
-            <button 
-              onClick={() => navigate('/wallet')} 
-              className="mt-3 text-xs font-bold text-[#00B4D8] hover:underline flex items-center gap-1"
-            >
-              Deposit / Withdraw <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
+            <div className="text-xl font-black text-white font-mono truncate">
+              {balancesLoading && !valuation ? '...' : formatUSD(valuation?.totalUSD)}
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1 truncate">
+              Spot {formatUSD(valuation?.spotTotalUSD)} · Futures {formatUSD(valuation?.futuresTotalUSD)} · Earn {formatUSD(valuation?.earnTotalUSD)}
+            </div>
+            {priceError && (
+              <div className="text-[11px] text-amber-400 mt-1">Live prices unavailable</div>
+            )}
+            <span className="mt-3 text-xs font-bold text-[#00B4D8] flex items-center gap-1">
+              Open Wallet <ArrowRight className="w-3 h-3" />
+            </span>
+          </button>
 
           <div className="bg-[#0D152D] rounded-2xl border border-slate-800 p-5 shadow-lg">
             <div className="flex items-center gap-2 text-xs text-slate-400 mb-1">
               <Zap className="w-4 h-4 text-emerald-400" />
-              Futures Margin Equity
+              Futures Account
             </div>
-            <div className="text-xl font-black text-white font-mono">${balances.futures.toFixed(2)} USDT</div>
+            <div className="text-xl font-black text-white font-mono truncate">{balancesLoading && !valuation ? '...' : formatUSD(valuation?.futuresTotalUSD)}</div>
             <button 
               onClick={() => navigate('/futures')} 
               className="mt-3 text-xs font-bold text-emerald-400 hover:underline flex items-center gap-1"
@@ -292,15 +299,17 @@ export default function Profile() {
                   kycStatus === 'pending' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' :
                   'bg-slate-800 text-slate-400 border border-slate-700'
                 }`}>
-                  {kycStatus}
+                  {kycStatus || '—'}
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-1">
-                {kycStatus === 'verified' 
-                  ? 'Tier 2 Unlocked: $500,000 USDT daily withdrawal limit and zero P2P escrow fees.' 
+                {kycStatus === 'verified'
+                  ? 'Your identity is verified.'
                   : kycStatus === 'pending'
-                  ? 'Your submission is undergoing security verification (< 15 mins estimated SLA).'
-                  : 'Basic Tier: $2,000/day limit. Complete verification to unlock institutional limits.'}
+                  ? 'Your submission is undergoing security verification.'
+                  : kycStatus
+                  ? 'Complete verification to unlock higher limits.'
+                  : 'KYC status unavailable right now.'}
               </p>
             </div>
           </div>
@@ -356,8 +365,12 @@ export default function Profile() {
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-sm text-white">Two-Factor Authentication (2FA)</span>
-                    <span className="px-2 py-0.2 rounded text-[10px] font-black uppercase bg-slate-800 text-slate-400">
-                      Manage below
+                    <span className={`px-2 py-0.2 rounded text-[10px] font-black uppercase ${
+                      securityStatus?.totp_enabled
+                        ? 'bg-emerald-500/20 text-emerald-400'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}>
+                      {securityStatus ? (securityStatus.totp_enabled ? 'Enabled' : 'Not enabled') : '—'}
                     </span>
                   </div>
                   <div className="text-xs text-slate-400 mt-0.5">Authenticator app (TOTP), required at login and for withdrawals when enabled</div>
@@ -372,6 +385,26 @@ export default function Profile() {
             </div>
 
           </div>
+        </div>
+
+        {/* Support entry */}
+        <div className="bg-[#0D152D] rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
+          <button
+            type="button"
+            onClick={() => navigate('/help')}
+            className="w-full p-6 flex items-center justify-between gap-4 hover:bg-slate-800/20 transition text-left min-w-0"
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-[#131E3D] border border-slate-700 flex items-center justify-center text-[#00B4D8] shrink-0">
+                <LifeBuoy className="w-5 h-5" />
+              </span>
+              <span className="min-w-0">
+                <span className="block font-bold text-sm text-white">Support</span>
+                <span className="block text-xs text-slate-400 mt-0.5 truncate">Help Center and contact options</span>
+              </span>
+            </span>
+            <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+          </button>
         </div>
 
       </div>

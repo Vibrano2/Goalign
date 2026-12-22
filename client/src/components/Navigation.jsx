@@ -24,8 +24,8 @@ const Navigation = () => {
   };
 
   return (
-    <nav className="bg-primary text-white sticky top-0 z-50 shadow-md">
-      <div className="container mx-auto px-4">
+    <nav className="bg-primary text-white sticky top-0 z-50 shadow-md w-full max-w-full overflow-x-clip">
+      <div className="mx-auto w-full max-w-7xl px-4 min-w-0">
         <div className="flex items-center justify-between h-16">
           <div className="flex items-center space-x-4 lg:space-x-8">
             <Link to="/" className="flex items-center shrink-0">

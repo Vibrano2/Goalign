@@ -32,7 +32,17 @@ const Trade = () => {
   const priceLinesRef = useRef([]);
   const wsRef = useRef(null);
 
-  const [symbol, setSymbol] = useState(SPOT_SYMBOLS.includes('BTCUSDT') ? 'BTCUSDT' : (SPOT_SYMBOLS[0] || 'BTCUSDT'));
+  const [symbol, setSymbol] = useState(() => {
+    // Wallet coin tap preselects the pair via /trade?symbol=BTCUSDT.
+    const requested =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('symbol')
+        : null;
+    if (requested && SPOT_SYMBOLS.includes(requested.toUpperCase())) {
+      return requested.toUpperCase();
+    }
+    return SPOT_SYMBOLS.includes('BTCUSDT') ? 'BTCUSDT' : (SPOT_SYMBOLS[0] || 'BTCUSDT');
+  });
   const [showSymbolDropdown, setShowSymbolDropdown] = useState(false);
   const [interval, setIntervalVal] = useState('1');
 

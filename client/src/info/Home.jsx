@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import useAuthStore from '../store/useAuthStore';
 import { Plus, ArrowUp, ArrowRightLeft, Crown } from 'lucide-react';
 import LiveNetworkActivity from '../components/LiveNetworkActivity';
+import useWalletBalances from '../hooks/useWalletBalances';
+import { formatUSD } from '../utils/balances';
 
 const Home = () => {
   const navigate = useNavigate();
@@ -11,6 +13,8 @@ const Home = () => {
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState('All');
   const [isLoading, setIsLoading] = useState(true);
+  // Desktop Overview total: same shared calculation as Wallet/Profile.
+  const { valuation, isLoading: balancesLoading } = useWalletBalances(user);
 
   useEffect(() => {
     fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h,7d')
@@ -75,10 +79,10 @@ const Home = () => {
   };
 
   return (
-    <div className="min-h-screen bg-background text-primary">
+    <div className="min-h-screen bg-background text-primary w-full max-w-full overflow-x-clip">
       {/* Hero Section */}
       <div className="bg-primary text-white py-16 px-4">
-        <div className="container mx-auto max-w-6xl">
+        <div className="mx-auto w-full max-w-6xl min-w-0">
           <div className="max-w-2xl">
             <h1 className="text-4xl md:text-5xl font-extrabold tracking-tight mb-4">
               Buy, trade, and hold cryptocurrencies on Goalign
@@ -97,7 +101,7 @@ const Home = () => {
       </div>
 
       {/* Quick Actions */}
-      <div className="container mx-auto max-w-7xl px-4 -mt-8 relative z-10 mb-4">
+      <div className="mx-auto w-full max-w-7xl px-4 -mt-8 relative z-10 mb-4 min-w-0">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 md:gap-6">
           <div onClick={() => navigate(user ? '/wallet' : '/login')} className="bg-white rounded-xl shadow-sm border border-blue-50 p-6 flex flex-col items-center justify-center hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] hover:-translate-y-1 hover:border-blue-100 transition-all duration-300 cursor-pointer group">
             <div className="w-14 h-14 rounded-full bg-green-50 text-green-600 flex items-center justify-center mb-3 group-hover:scale-110 group-hover:bg-green-100 transition-all duration-300">
@@ -129,10 +133,29 @@ const Home = () => {
         </div>
       </div>
 
+      {/* Total Balance overview (logged in) -- shared Wallet/Profile calc */}
+      {user && (
+        <div className="mx-auto w-full max-w-7xl px-4 mb-4 min-w-0">
+          <button
+            type="button"
+            onClick={() => navigate('/wallet')}
+            className="w-full text-left bg-white rounded-xl shadow-sm border border-blue-50 p-6 hover:border-blue-100 transition min-w-0"
+          >
+            <div className="text-sm text-secondary font-medium mb-1">Total Balance (est.)</div>
+            <div className="text-3xl font-bold text-primary truncate">
+              {balancesLoading && !valuation ? '...' : formatUSD(valuation?.totalUSD)}
+            </div>
+            <div className="text-sm text-secondary mt-1 truncate">
+              Spot {formatUSD(valuation?.spotTotalUSD)} · Futures {formatUSD(valuation?.futuresTotalUSD)} · Earn {formatUSD(valuation?.earnTotalUSD)}
+            </div>
+          </button>
+        </div>
+      )}
+
       {/* Dashboard Section */}
-      <div className="container mx-auto max-w-7xl px-4 py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          <div className="lg:col-span-2">
+      <div className="mx-auto w-full max-w-7xl px-4 py-8 min-w-0">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 min-w-0">
+          <div className="lg:col-span-2 min-w-0">
             <h2 className="text-2xl font-bold mb-6">Market Trend</h2>
             
             <div className="bg-white rounded-xl shadow-sm border border-blue-100 overflow-hidden">
@@ -168,8 +191,8 @@ const Home = () => {
           </div>
 
           {/* Table */}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+          <div className="overflow-x-auto max-w-full">
+            <table className="w-full min-w-[560px] text-left border-collapse">
               <thead>
                 <tr className="text-gray-500 text-xs uppercase tracking-wider bg-gray-50/50">
                   <th className="px-6 py-4 font-semibold">Name</th>
@@ -278,7 +301,7 @@ const Home = () => {
       </div>
           
       {/* Live Network Activity Section */}
-      <div className="lg:col-span-1">
+      <div className="lg:col-span-1 min-w-0">
         <h2 className="text-2xl font-bold mb-6 opacity-0 hidden lg:block">Network</h2>
         <LiveNetworkActivity />
       </div>

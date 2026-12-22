@@ -31,3 +31,12 @@ body {
 .hide-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* No horizontal overflow at any width: wide tables/cards must scroll
+   inside their own containers, never widen the page past the header. */
+html,
+body,
+#root {
+  max-width: 100%;
+  overflow-x: clip;
+}
