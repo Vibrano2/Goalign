@@ -1,21 +1,26 @@
-# Goalign backend on Railway (frontend stays on cPanel)
+# Goalign backend on Railway, database on Neon (frontend stays on cPanel)
 
 Why: cPanel host PostgreSQL is 10.23 (Django 6 needs 15+) and outbound
-5432 is firewalled, so neither local PG nor Neon works there.
+5432 is firewalled, so the backend cannot run there. Decision: backend
+on Railway, database = Neon only. No Railway Postgres, no data
+migration -- existing Neon users/balances stay where they are.
 
 ## Railway project setup (user, dashboard)
 1. New project -> Deploy from GitHub repo `Vibrano2/Goalign`
    (needs these changes committed/pushed first, or use Railway CLI
    `railway up` from a local checkout -- install CLI via npm
    `@railway/cli`, NOT a curl|sh script).
-2. Add database: New -> Database -> PostgreSQL (single node, NOT HA).
+2. Do NOT add a Railway database. Neon is the only database.
 3. Backend service settings:
    - Root Directory: `django_backend`
    - Config-as-code path: `/django_backend/railway.toml`
    - Generate domain (gives `*.up.railway.app`) for first verification.
 4. Variables on the backend service:
-   - `DATABASE_URL=${{Postgres.DATABASE_URL}}` (reference variable;
-     internal private-network URL, no sslmode needed)
+   - `DATABASE_URL` = Neon POOLED connection string (host WITH
+     `-pooler`) with `?sslmode=require` appended, pasted only into
+     Railway service variables. Never paste it in chat, commit it,
+     or put it in this repo. production.py honors sslmode from the
+     URL query string.
    - `DJANGO_SETTINGS_MODULE=config.settings.production`
    - `SECRET_KEY` = fresh generated value (Railway variable generator
      or `python -c "import secrets;print(secrets.token_urlsafe(50))"`)
@@ -31,80 +36,49 @@ Why: cPanel host PostgreSQL is 10.23 (Django 6 needs 15+) and outbound
      `DEFAULT_FROM_EMAIL=noreply@goaling.us`
      NOTE: Railway may block outbound SMTP ports on some plans;
      if OTP mail fails, switch to an HTTPS email API (Resend/SES).
-5. BEFORE first backend deploy: restore Neon data (next section).
-   Then deploy. preDeployCommand runs `migrate` then
-   `apply_unmanaged_schema` (idempotent unmanaged tables).
+5. Before first deploy, protect Neon (next section). Then deploy.
+   preDeployCommand runs `migrate` then `apply_unmanaged_schema`
+   (idempotent unmanaged tables) against Neon.
    Healthcheck: `/api/health/` must return 200.
-6. Create admin: Railway shell/CLI `railway run python manage.py
-   createsuperuser`, then grant ADMIN/SUPERADMIN group or is_admin,
+6. Create/verify admin: Railway shell/CLI `railway run python
+   manage.py createsuperuser` (skip if an admin user already exists
+   in Neon), then grant ADMIN/SUPERADMIN group or is_admin,
    enable 2FA, configure deposit addresses.
 
-## Neon data migration (dump -> Railway Postgres, then drop Neon)
+## Neon safety + schema top-up (no migration)
 
-Decision: migrate Neon data only. Backend on Railway, database =
-Railway Postgres; Neon kept read-only as rollback until verified,
-then dropped. Order matters: restore into the EMPTY Railway DB
-BEFORE the first backend deploy, so preDeploy `migrate` +
-`apply_unmanaged_schema` run on top of restored data (both
-idempotent for existing tables).
+Existing data stays in Neon; the only writes are Django migrations
+and the idempotent unmanaged-schema bundle. Treat first deploy as a
+production schema change:
 
-Credentials: connection strings only via environment variables /
-secure entry. Never paste them in chat, commit them, or put them
-in this repo. The dump file contains user/balance data: keep it
-outside the repo, chmod 600, delete after verified cutover.
-
-Prereq: PostgreSQL client tools >= Neon/Railway server version
-(pg_dump, pg_restore, psql). Not present in the Muse sandbox
-(checked 2026-12-22) -- run from a machine that has them, or
-install postgresql-client there first.
-
-1. Freeze writes: stop/pause anything writing to Neon (old backend
-   is already DB-down on cPanel; confirm no other writer). Announce
-   maintenance window; no registrations/deposits during cutover.
-2. Get connection strings:
-   - Neon: DIRECT (non-pooler) string from Neon console ->
-     Connection Details, host WITHOUT `-pooler`, append
-     `?sslmode=require`. Export as `NEON_URL` in your shell only.
-   - Railway: Postgres service -> Variables -> `DATABASE_PUBLIC_URL`
-     (public proxy URL; the internal `DATABASE_URL` only works
-     inside Railway). Export as `RAILWAY_PG_URL` in your shell only.
-3. Baseline counts on Neon (save output):
-   `psql "$NEON_URL" -c "SELECT (SELECT count(*) FROM users) users,
+1. In the Neon console, create a branch (or restore point / backup)
+   of the production branch BEFORE first deploy, so a bad migration
+   can be rolled back. Note the branch name/time.
+2. Baseline counts (Neon SQL editor or psql with the direct
+   non-pooler string, shell env only -- never chat/repo):
+   `SELECT (SELECT count(*) FROM users) users,
    (SELECT count(*) FROM balances) balances,
-   (SELECT coalesce(sum(amount),0) FROM balances) balance_sum;"`
+   (SELECT coalesce(sum(amount),0) FROM balances) balance_sum;`
    (adjust column name if balances schema differs -- check `\d balances`).
-4. Dump (custom format, no owner/privileges so Railway role owns it):
-   `pg_dump "$NEON_URL" --format=custom --no-owner --no-privileges
-   --file=~/goalign-neon-$(date +%F).dump && chmod 600 ~/goalign-neon-*.dump`
-5. Restore into empty Railway Postgres (must be empty: no backend
-   deploy yet, no migrate run):
-   `pg_restore --dbname="$RAILWAY_PG_URL" --no-owner --no-privileges
-   --exit-on-error ~/goalign-neon-*.dump`
-   Harmless warnings: missing extensions/roles already handled by
-   --no-owner; any ERROR on tables/data = stop and investigate.
-6. Verify counts on Railway match step 3 exactly (users, balances,
-   balance_sum), plus spot-check a known user row.
-7. Reset sequences (dump usually carries them, verify anyway):
-   `psql "$RAILWAY_PG_URL" -c "SELECT setval(pg_get_serial_sequence('users','id'),
-   coalesce((SELECT max(id) FROM users),1));"` -- repeat per
-   serial/identity table, or run a DO block over pg_sequences.
-8. If Neon schema predates current code (e.g. users.legacy_uid
-   missing), apply numbered SQL in order AFTER restore, BEFORE
-   first deploy: 03, 07, 08, 09 from `django_backend/sql/`
-   (skip 04/05/06 -- superseded; do NOT run cpanel_full_schema.sql
-   manually on a restored old-schema DB, it stops at legacy_uid).
-   `psql "$RAILWAY_PG_URL" -v ON_ERROR_STOP=1 -f sql/03-...sql` etc.
-9. First backend deploy: preDeploy `migrate` +
-   `apply_unmanaged_schema` top up Django/unmanaged tables.
-   Healthcheck 200, then login smoke with an EXISTING migrated
-   user, check balance matches Neon, register a throwaway user,
-   confirm OTP mail arrives.
-10. Cutover DNS (next section). Keep Neon untouched as rollback
-    for at least a few days of clean operation; only then delete
-    the Neon project and the local dump file. Rollback before DNS
-    switch = point DATABASE_URL back at Neon (sslmode fix in
-    production.py supports it); after users write to Railway PG,
-    rollback needs a reverse dump -- do not flip back casually.
+3. If Neon schema predates current code (e.g. users.legacy_uid
+   missing), apply numbered SQL in order BEFORE first deploy:
+   03, 07, 08, 09 from `django_backend/sql/` (skip 04/05/06 --
+   superseded; do NOT run cpanel_full_schema.sql on the existing
+   DB, it stops at legacy_uid). Run via Neon SQL editor or
+   `psql "$NEON_DIRECT_URL" -v ON_ERROR_STOP=1 -f sql/03-...sql` etc.
+   Freeze writes during this window (old cPanel backend is already
+   DB-down; confirm no other writer).
+4. Deploy backend. preDeploy `migrate` + `apply_unmanaged_schema`
+   top up Django/unmanaged tables on Neon.
+5. Verify: healthcheck 200, counts match step 2 exactly, login
+   smoke with an EXISTING Neon user, balance matches, register a
+   throwaway user, confirm OTP mail arrives. If anything is off,
+   stop and restore from the Neon branch/backup in step 1 before
+   letting users write.
+6. Keep the Neon branch/backup until a few days of clean operation,
+   then delete it. Rotate the Neon password if the connection
+   string was ever pasted anywhere exposed, and update the Railway
+   `DATABASE_URL` variable to match.
 
 ## Custom domain api.goaling.us
 1. Railway backend service -> Settings -> Networking -> Custom Domain
@@ -122,6 +96,7 @@ install postgresql-client there first.
 
 ## Cost (Hobby)
 Hobby $5/mo incl. $5 usage; usage $20/vCPU-mo, $10/GB RAM-mo,
-$0.15/GB volume-mo, $0.05/GB egress. Small Django + single Postgres
-typically lands ~$9-18/mo total. Set a usage alert/limit in Railway
-billing. Free plan ($1 credit) is not enough for always-on + DB.
+$0.15/GB volume-mo, $0.05/GB egress. Small Django service (no
+Railway database; Neon billed separately on its own plan)
+typically lands ~$5-12/mo on Railway. Set a usage alert/limit in
+Railway billing. Free plan ($1 credit) is not enough for always-on.
