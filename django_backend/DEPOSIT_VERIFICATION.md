@@ -5,8 +5,9 @@ the transaction exists, pays the user's unique address (per-user
 mode) or the shared platform address (shared mode), and has
 **≥ 3 confirmations**. The credited amount is the on-chain
 output amount, never the amount the user typed. Admins cannot
-credit by typing an amount; they can reject or trigger
-re-verification. Anything unverifiable fails closed (no credit).
+credit by typing an amount: admin validation (below) still
+requires a real txid that verifies on-chain. Anything
+unverifiable fails closed (no credit).
 
 ## Per-user addresses — what the operator must configure
 
@@ -39,18 +40,34 @@ Watch-only extended **public** keys only.
   (below); (3) else Coming soon. Only pairs with no address at
   all show Coming soon.
 
-## Shared-address mode (fallback, verified paste-txid)
+## Shared-address mode (admin-validated)
 
 Pairs without a per-user route but with an active shared
 `deposit_address_configs` address accept deposits to that one
-platform address. The user **must paste the txid**; it is
-verified exactly like per-user deposits (pays the shared
-address, ≥ 3 confirmations, on-chain amount only, one claim per
-(network, tx, output), fail-closed, sweep/self-send guards).
-The poller never auto-scans shared addresses (it cannot
-attribute a payment) — it only re-verifies pending claims.
-Each deposit records `channel='shared'` + the destination
-address for audit.
+platform address. Admin validates deposits before they show in
+the user's balance/profile:
+
+- User submits asset/network, **Amount** (required), a reference
+  label (e.g. School, Investment) and optionally a txid in any
+  format — user txid input never blocks submission.
+- A well-formed txid that verifies as paying the shared address
+  credits automatically at >= 3 confirmations (on-chain amount,
+  one claim per (network, tx, output), sweep guards).
+- Missing/invalid/not-yet-verifiable txid → deposit waits as
+  `verification_status='admin_review'`, not credited, not in any
+  balance. History shows "pending admin review" + reference.
+  Pending/hourly submission caps + identical-pending guard apply.
+- **Admin Approve** requires the actual received amount AND the
+  real txid from wallet/explorer. The server verifies that txid
+  pays the destination address; credits the on-chain amount at
+  >= 3 confirmations (poller completes if pending), audit-logged
+  with claimed vs admin-entered vs on-chain amounts. A txid that
+  did not pay can never credit — this is the guardrail against
+  fake-deposit credits. Self-approval is blocked.
+- **Admin Reject** with reason, audit-logged.
+- The poller never auto-scans shared addresses and skips
+  admin-review rows; it only re-verifies pending claims.
+- Deploy: migration 0009 + `sql/12-admin-review-deposits.sql`.
 
 **Claim-race risk:** anyone who learns a real deposit txid to
 the shared address can submit it first and be credited; the

@@ -34,7 +34,7 @@ class Command(BaseCommand):
                 f'{key}={value}' for key, value in stats.items()))
         pending = (ManualDeposit.objects
                    .filter(status='pending', credited=False)
-                   .exclude(verification_status='failed')
+                   .exclude(verification_status__in=('failed', 'admin_review'))
                    .order_by('created_at')[:options['limit']])
         checked = credited = failed = 0
         for dep in pending:

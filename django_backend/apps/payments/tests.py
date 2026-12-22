@@ -139,11 +139,12 @@ class ManualDepositTests(TestCase):
         self.assertEqual(response.status_code, 409, response.data)
         self.assertEqual(self.balance(), Decimal('10000'))
 
-    def test_admin_manual_amount_approval_removed(self):
+    def test_admin_amount_alone_never_credits(self):
+        # Typing an amount without a verified paying txid must
+        # never credit (verification API is down in this test).
         dep_id = self.submit().data['deposit']['id']
         response = self.approve(dep_id, verified_amount='100')
-        self.assertEqual(response.status_code, 400, response.data)
-        self.assertIn('disabled', response.data['error'])
+        self.assertEqual(response.status_code, 409, response.data)
         self.assertEqual(self.balance(), Decimal('10000'))
 
     def test_admin_reverify_credits_only_when_onchain_verified(self):
@@ -153,7 +154,7 @@ class ManualDepositTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(self.balance(), Decimal('10042'))
         self.assertTrue(AuditLog.objects.filter(
-            action='MANUAL_DEPOSIT_REVERIFIED_CREDITED').exists())
+            action='MANUAL_DEPOSIT_ADMIN_VALIDATED_CREDITED').exists())
         # Double approve conflicts, no double credit.
         self.assertEqual(self.approve(dep_id).status_code, 409)
         self.assertEqual(self.balance(), Decimal('10042'))

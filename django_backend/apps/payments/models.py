@@ -43,6 +43,7 @@ class ManualDeposit(models.Model):
         ('pending_confirmation', 'Pending confirmation'),
         ('verified', 'Verified'),
         ('failed', 'Verification failed'),
+        ('admin_review', 'Pending admin review'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -75,7 +76,10 @@ class ManualDeposit(models.Model):
     verification_reason = models.TextField(blank=True, default='')
     verified_at = models.DateTimeField(null=True, blank=True)
     last_checked_at = models.DateTimeField(null=True, blank=True)
-    tx_reference = models.CharField(max_length=255)
+    # User-submitted txid text. In shared mode this may be blank or
+    # any format (admin review); it is replaced by the real txid
+    # the admin verifies before any credit.
+    tx_reference = models.CharField(max_length=255, blank=True, default='')
     # Canonical tx_reference (see validation.normalize_tx_reference).
     # Uniqueness is per (network, tx, output_index) -- see Meta -- so
     # one output can be claimed at most once, while different outputs

@@ -133,15 +133,34 @@ export default function AdminManualDepositsPanel() {
 
   const handleAction = async (deposit, action) => {
     const id = deposit.id;
-    // No manual crediting: 'approve' triggers on-chain
-    // re-verification; credit happens only for the verified
-    // on-chain amount at >= 3 confirmations.
-    const note = window.prompt(
-      action === 'approve'
-        ? 'Re-verify this deposit on-chain? Optional note:'
-        : 'Reason for rejection:'
-    );
-    if (note === null) return;
+    const needsAdminTxid = action === 'approve'
+      && ['admin_review', 'failed'].includes(deposit.verification_status);
+    let body = { totp_code: totpCode.trim() || undefined };
+    if (action === 'reject') {
+      const note = window.prompt('Reason for rejection:');
+      if (note === null) return;
+      body = { ...body, admin_note: note };
+    } else if (needsAdminTxid) {
+      // Admin validation: enter what actually arrived + the real
+      // txid. The server verifies it paid the deposit address and
+      // credits the on-chain amount; typing alone never credits.
+      const actual = window.prompt(
+        `Actual amount received in wallet (${deposit.asset})? User claimed ${deposit.amount}.`);
+      if (actual === null || !actual.trim()) return;
+      const txid = window.prompt(
+        'Real transaction ID from wallet/explorer (must have paid the deposit address):',
+        deposit.tx_reference || '');
+      if (txid === null || !txid.trim()) return;
+      body = {
+        ...body,
+        verified_amount: actual.trim(),
+        tx_reference: txid.replace(/\s+/g, ''),
+      };
+    } else {
+      const note = window.prompt('Re-verify this deposit on-chain? Optional note:');
+      if (note === null) return;
+      body = { ...body, admin_note: note };
+    }
     setActingId(id);
     setFeedback('');
     try {
@@ -153,7 +172,7 @@ export default function AdminManualDepositsPanel() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${getAccessToken()}`,
           },
-          body: JSON.stringify({ admin_note: note, totp_code: totpCode.trim() || undefined }),
+          body: JSON.stringify(body),
         }
       );
       const data = await res.json();
@@ -176,7 +195,7 @@ export default function AdminManualDepositsPanel() {
         <div>
           <h3 className="text-lg font-bold">Deposit Verification</h3>
           <p className="text-xs text-slate-400">
-            Deposits credit automatically after on-chain verification (3 confirmations to the user's unique address). Re-verify triggers a fresh check; manual amount approval is disabled.
+            Admin validates shared-address deposits before they show in user balances: check the wallet, then Approve with the actual amount received and the real transaction ID. The server verifies that transaction paid the deposit address and credits the on-chain amount at 3 confirmations — typing alone never credits.
           </p>
         </div>
         <div className="flex gap-2 text-xs">
@@ -303,10 +322,16 @@ export default function AdminManualDepositsPanel() {
                       <div className="font-mono text-slate-400 break-all">to: {d.destination_address}</div>
                     )}
                     {d.proof_note && (
-                      <div className="text-slate-400 whitespace-pre-wrap">Note: {d.proof_note}</div>
+                      <div className="text-slate-400 whitespace-pre-wrap">Reference: {d.proof_note}</div>
+                    )}
+                    {d.created_at && (
+                      <div className="text-slate-500">{new Date(d.created_at).toLocaleString()}</div>
+                    )}
+                    {d.verification_reason && (
+                      <div className="text-amber-300 whitespace-pre-wrap">{d.verification_reason}</div>
                     )}
                   </td>
-                  <td className="py-3 pr-3 uppercase font-bold">{d.status}</td>
+                  <td className="py-3 pr-3 uppercase font-bold">{d.verification_status === 'admin_review' ? 'pending admin review' : d.status}</td>
                   <td className="py-3 text-right space-x-2 whitespace-nowrap">
                     {d.status === 'pending' && (
                       <>
@@ -315,7 +340,7 @@ export default function AdminManualDepositsPanel() {
                           onClick={() => handleAction(d, 'approve')}
                           className="px-3 py-1 rounded bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 disabled:opacity-50"
                         >
-                          Re-verify
+                          {['admin_review', 'failed'].includes(d.verification_status) ? 'Approve' : 'Re-verify'}
                         </button>
                         <button
                           disabled={actingId === d.id}

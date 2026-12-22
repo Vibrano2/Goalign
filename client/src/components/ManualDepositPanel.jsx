@@ -102,14 +102,16 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
     e.preventDefault();
     setError('');
     setMessage('');
+    if (isShared && (!amount || Number(amount) <= 0)) {
+      setError('Enter the amount you sent so admin can validate your deposit.');
+      return;
+    }
     if (amount && Number(amount) <= 0) {
       setError('Amount must be greater than zero, or leave it blank.');
       return;
     }
-    if (!txReference.trim()) {
-      setError(isShared
-        ? 'Paste the transaction ID from your wallet — it is required so we can verify your deposit on-chain.'
-        : 'Paste the transaction ID from your wallet, or just wait — deposits to your address are detected automatically.');
+    if (!isShared && !txReference.trim()) {
+      setError('Paste the transaction ID from your wallet, or just wait — deposits to your address are detected automatically.');
       return;
     }
     setSubmitting(true);
@@ -134,7 +136,9 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
         setError(data.error || 'Could not submit deposit.');
       } else {
         const dep = data.deposit || {};
-        if (dep.credited) {
+        if (dep.verification_status === 'admin_review') {
+          setMessage('Deposit submitted for admin validation. It will appear in your balance after admin validates it.');
+        } else if (dep.credited) {
           setMessage(`Deposit verified on-chain and credited: ${dep.verified_amount} ${dep.asset}.`);
         } else if (dep.verification_status === 'failed') {
           setError(`Deposit could not be verified: ${dep.verification_reason || 'transaction does not pay your address.'}`);
@@ -160,7 +164,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
       </h3>
       <p className="text-xs text-secondary mb-4">
         {isShared
-          ? 'Send funds to the address below, then paste your transaction ID — we verify it on-chain and credit after 3 confirmations, for the amount actually received.'
+          ? 'Send funds to the address below, then tell us the amount and a reference. Admin validates your deposit before it appears in your balance.'
           : "Send funds to your unique deposit address below — that's it. Your deposit is detected automatically and credited after 3 confirmations, for the amount actually received. No transaction ID needed."}
       </p>
 
@@ -186,7 +190,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
             <div className="text-secondary mt-1">{activeChannel.note}</div>
             {isShared ? (
               <div className="text-amber-700 font-medium mt-1">
-                After sending, paste your transaction ID below — we verify it on-chain and credit after 3 confirmations.
+                After sending, enter the amount and reference below. Admin validates your deposit before it appears in your balance.
               </div>
             ) : activeChannel.auto_detect ? (
               <div className="text-emerald-700 font-medium mt-1">
@@ -274,14 +278,14 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
           <>
             <div className="md:col-span-2">
               <label className="block text-xs font-medium text-secondary mb-1">
-                {isShared ? 'Transaction ID (required)' : 'Transaction ID (optional)'}
+                'Transaction ID (optional)'
               </label>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
                   value={txReference}
                   onChange={(e) => setTxReference(e.target.value)}
-                  placeholder="Paste from your wallet"
+                  placeholder={isShared ? 'Paste if you have it (optional)' : 'Paste from your wallet'}
                   autoComplete="off"
                   className="flex-1 min-w-0 border border-gray-200 rounded-lg px-3 py-2 text-sm text-primary"
                 />
@@ -296,14 +300,14 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-secondary mb-1">Amount sent (optional)</label>
+              <label className="block text-xs font-medium text-secondary mb-1">Amount</label>
               <input
                 type="number"
                 step="any"
                 min="0"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
-                placeholder="Optional — we read it from the blockchain"
+                placeholder={isShared ? 'Amount you sent' : 'Optional — we read it from the blockchain'}
                 className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm text-primary"
               />
             </div>
@@ -341,7 +345,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
                 disabled={submitting || !isAvailable}
                 className="bg-primary text-white px-5 py-2.5 rounded-lg text-sm font-semibold hover:opacity-90 disabled:opacity-50"
               >
-                {submitting ? 'Checking...' : !isAvailable ? 'Coming Soon' : isShared ? 'Verify this transaction' : 'Check this transaction'}
+                {submitting ? 'Submitting...' : !isAvailable ? 'Coming Soon' : isShared ? 'Submit for admin validation' : 'Check this transaction'}
               </button>
             </div>
           </>
@@ -356,7 +360,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
 
       {deposits.length === 0 && (
         <p className="mt-4 text-xs text-secondary">
-          No deposits yet. Send to the address above{isShared ? ' and paste your transaction ID' : ''} and it will appear here as pending, then credited after 3 confirmations.
+          No deposits yet. Send to the address above{isShared ? ', then submit the amount and reference for admin validation' : ''} and it will appear here as pending.
         </p>
       )}
       {deposits.length > 0 && (
@@ -404,9 +408,11 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
                       >
                         {d.status === 'approved'
                           ? 'credited'
-                          : d.verification_status === 'failed'
-                            ? 'verification failed'
-                            : `pending ${d.confirmations ?? 0}/${d.required_confirmations ?? 3}`}
+                          : d.verification_status === 'admin_review'
+                            ? 'pending admin review'
+                            : d.verification_status === 'failed'
+                              ? 'verification failed'
+                              : `pending ${d.confirmations ?? 0}/${d.required_confirmations ?? 3}`}
                       </span>
                       {d.verification_status === 'failed' && d.verification_reason && (
                         <div className="text-red-600 mt-1 max-w-[220px]">{d.verification_reason}</div>

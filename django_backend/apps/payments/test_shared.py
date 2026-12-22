@@ -97,13 +97,30 @@ class SharedDepositTests(TestCase):
                                tx_reference=TX2)
         self.assertEqual(response.status_code, 400)
 
-    def test_shared_submit_without_txid_rejected(self):
-        response = self.submit(tx_reference='')
+    def test_shared_junk_or_missing_txid_goes_to_admin_review(self):
+        for junk in ('', '198915', 'Investment'):
+            ManualDeposit.objects.all().delete()
+            response = self.submit(
+                tx_reference=junk, amount='0.5',
+                proof_note='Investment')
+            self.assertEqual(response.status_code, 201, response.data)
+            dep = ManualDeposit.objects.get()
+            self.assertEqual(dep.verification_status, 'admin_review')
+            self.assertEqual(dep.tx_reference, junk)
+            self.assertFalse(dep.credited)
+            # Not in balance while pending admin review.
+            self.assertEqual(self.balance(), Decimal('0.5'))  # starter
+        # Amount is required for admin-review submissions.
+        ManualDeposit.objects.all().delete()
+        response = self.submit(tx_reference='', amount='')
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(ManualDeposit.objects.count(), 0)
-        response = self.submit(tx_reference='not-a-hash')
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(ManualDeposit.objects.count(), 0)
+        # Identical pending spam is guarded.
+        self.assertEqual(self.submit(
+            tx_reference='x', amount='0.5',
+            proof_note='School').status_code, 201)
+        self.assertEqual(self.submit(
+            tx_reference='y', amount='0.5',
+            proof_note='School').status_code, 409)
 
     def test_shared_wrong_recipient_never_credits(self):
         self.verify_mock.return_value = VerificationResult(
@@ -114,7 +131,8 @@ class SharedDepositTests(TestCase):
         dep = ManualDeposit.objects.get()
         self.assertEqual(dep.channel, 'shared')
         self.assertEqual(dep.destination_address, SHARED_BTC)
-        self.assertEqual(dep.verification_status, 'failed')
+        # Well-formed but not paying: admin review, never credited.
+        self.assertEqual(dep.verification_status, 'admin_review')
         self.assertFalse(dep.credited)
         # Verifier was asked about the shared address.
         self.assertEqual(
@@ -174,6 +192,122 @@ class SharedDepositTests(TestCase):
         usdt = self.channels()[('USDT', 'TRC20')]
         self.assertEqual(usdt['mode'], 'per_user_auto')
         self.assertEqual(usdt['address'], pool_address)
+
+
+    def make_admin(self):
+        admin = register(self.client, 'shared-admin@example.com')
+        GoalignAccount.objects.filter(
+            id=admin['user']['id']).update(is_admin=True)
+        return admin
+
+    def admin_action(self, admin, dep_id, action, **body):
+        self.auth(admin)
+        return self.client.post(
+            f'/api/admin/deposits/manual/{dep_id}/{action}',
+            body, format='json')
+
+    def test_admin_approve_fake_txid_never_credits(self):
+        admin = self.make_admin()
+        dep_id = self.submit(
+            tx_reference='198915', amount='0.5',
+            proof_note='Investment').data['deposit']['id']
+        # No txid / no amount: cannot approve.
+        self.assertEqual(
+            self.admin_action(admin, dep_id, 'approve').status_code, 400)
+        self.assertEqual(self.admin_action(
+            admin, dep_id, 'approve',
+            tx_reference=TX1).status_code, 400)
+        # Junk txid format rejected.
+        self.assertEqual(self.admin_action(
+            admin, dep_id, 'approve', verified_amount='0.5',
+            tx_reference='198915').status_code, 400)
+        # Well-formed txid that did not pay the address: no credit,
+        # back to admin review.
+        self.verify_mock.return_value = VerificationResult(
+            outcome='failed',
+            reason='Transaction does not pay the deposit address.')
+        response = self.admin_action(
+            admin, dep_id, 'approve', verified_amount='0.5',
+            tx_reference=TX1)
+        self.assertEqual(response.status_code, 409, response.data)
+        dep = ManualDeposit.objects.get(id=dep_id)
+        self.assertEqual(dep.verification_status, 'admin_review')
+        self.assertFalse(dep.credited)
+        self.assertEqual(self.balance(), Decimal('0.5'))
+
+    def test_admin_approve_real_txid_credits_onchain_amount(self):
+        admin = self.make_admin()
+        dep_id = self.submit(
+            tx_reference='', amount='0.5',
+            proof_note='School').data['deposit']['id']
+        self.verify_mock.return_value = verified(
+            amount='0.45', confirmations=3)
+        response = self.admin_action(
+            admin, dep_id, 'approve', verified_amount='0.5',
+            tx_reference=TX2)
+        self.assertEqual(response.status_code, 200, response.data)
+        dep = ManualDeposit.objects.get(id=dep_id)
+        self.assertTrue(dep.credited)
+        self.assertEqual(dep.tx_reference, TX2)
+        # On-chain amount credited, not claimed/admin-entered.
+        self.assertEqual(dep.verified_amount, Decimal('0.45'))
+        self.assertEqual(self.balance(), Decimal('0.95'))
+        from apps.audit.models import AuditLog
+        log = AuditLog.objects.get(
+            action='MANUAL_DEPOSIT_ADMIN_VALIDATED_CREDITED')
+        self.assertEqual(
+            log.metadata['amount_discrepancy'], '-0.050000000000000000')
+        self.assertEqual(log.metadata['reference'], 'School')
+        # Same txid cannot credit a second deposit.
+        dep2_id = self.submit(
+            tx_reference='', amount='0.45',
+            proof_note='Again').data['deposit']['id']
+        response = self.admin_action(
+            admin, dep2_id, 'approve', verified_amount='0.45',
+            tx_reference=TX2)
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual(self.balance(), Decimal('0.95'))
+
+    def test_admin_approve_pending_until_3_confirmations(self):
+        admin = self.make_admin()
+        dep_id = self.submit(
+            tx_reference='junk', amount='0.2').data['deposit']['id']
+        self.verify_mock.return_value = verified(
+            amount='0.2', confirmations=1)
+        response = self.admin_action(
+            admin, dep_id, 'approve', verified_amount='0.2',
+            tx_reference=TX1)
+        self.assertEqual(response.status_code, 200, response.data)
+        dep = ManualDeposit.objects.get(id=dep_id)
+        self.assertFalse(dep.credited)
+        self.assertEqual(
+            dep.verification_status, 'pending_confirmation')
+        self.verify_mock.return_value = verified(
+            amount='0.2', confirmations=3)
+        from apps.payments.manual_deposits import (
+            verify_and_maybe_credit)
+        verify_and_maybe_credit(dep.id)
+        dep.refresh_from_db()
+        self.assertTrue(dep.credited)
+
+    def test_admin_reject_and_self_approval_blocked(self):
+        admin = self.make_admin()
+        dep_id = self.submit(
+            tx_reference='', amount='0.5').data['deposit']['id']
+        # Depositor is not admin; make them admin and try self-approve.
+        GoalignAccount.objects.filter(
+            id=self.user['user']['id']).update(is_admin=True)
+        response = self.admin_action(
+            self.user, dep_id, 'approve', verified_amount='0.5',
+            tx_reference=TX1)
+        self.assertEqual(response.status_code, 403, response.data)
+        response = self.admin_action(
+            admin, dep_id, 'reject', admin_note='No payment received')
+        self.assertEqual(response.status_code, 200, response.data)
+        dep = ManualDeposit.objects.get(id=dep_id)
+        self.assertEqual(dep.status, 'rejected')
+        self.assertFalse(dep.credited)
+        self.assertEqual(self.balance(), Decimal('0.5'))
 
     def test_poller_never_scans_shared_addresses(self):
         with patch(

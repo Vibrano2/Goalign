@@ -117,9 +117,9 @@ def resolve_deposit_channel(account, asset, network):
         return {**base, 'mode': 'shared_txid',
                 'address': shared.address, 'is_active': True,
                 'note': (f'Send only {asset} on {network} to this '
-                         'address, then paste your transaction ID — '
-                         'we verify it on-chain and credit after '
-                         f'{REQUIRED_CONFIRMATIONS} confirmations.')}
+                         'address, then tell us the amount and a '
+                         'reference. Admin validates your deposit '
+                         'before it appears in your balance.')}
     return {**base, 'mode': 'unavailable',
             'note': f'{asset} ({network}) deposits are not '
                     'available yet.'}
@@ -178,7 +178,9 @@ def serialize_manual_deposit(dep):
         'channel': dep.channel,
         'destination_address': dep.destination_address,
         'destination_tag': dep.destination_tag,
-        'explorer_url': explorer_url(dep.network, dep.tx_reference),
+        'explorer_url': (explorer_url(dep.network, dep.tx_reference)
+                         if dep.tx_reference and not validate_txid(
+                             dep.network, dep.tx_reference) else None),
         'proof_note': dep.proof_note,
         'status': dep.status,
         'admin_note': dep.admin_note,
@@ -202,18 +204,14 @@ def create_manual_deposit(account, data):
         return None, f'Unsupported network: {network}', 400
     if not pair_supported(asset, network):
         return None, f'{asset} deposits are not supported on {network}.', 400
-    if not tx_reference:
-        return None, 'Transaction hash or payment reference is required.', 400
     if len(tx_reference) > 255:
         return None, 'Transaction reference is too long.', 400
-    txid_error = validate_txid(network, tx_reference)
-    if txid_error:
-        return None, txid_error, 400
     if len(proof_note) > MAX_PROOF_NOTE_LENGTH:
         return None, (
             f'Proof note must be at most {MAX_PROOF_NOTE_LENGTH} characters.'), 400
-    # Amount is optional and never credited (the on-chain amount
-    # is); auto-detected deposits have no typed amount at all.
+    # Amount is never credited (the on-chain amount is). It is
+    # required only for shared-mode admin-review submissions, where
+    # it is the user's claimed amount for the admin to check.
     if data.get('amount') in (None, ''):
         amount = Decimal('0')
     else:
@@ -222,10 +220,8 @@ def create_manual_deposit(account, data):
         except ValueError as exc:
             return None, str(exc), 400
 
-    # Per-user address wins; else shared platform address with
-    # verified paste-txid (txid is required above for every
-    # submission; auto-detected deposits are created internally).
-    # Neither configured -> fail closed (Coming soon).
+    # Per-user address wins; else shared platform address. Neither
+    # configured -> fail closed (Coming soon).
     address_row = None
     if deposit_pair_available(asset, network):
         address_row = get_or_assign_address(account, asset, network)
@@ -243,6 +239,25 @@ def create_manual_deposit(account, data):
         destination_address = shared.address
         destination_tag = None
 
+    # Shared mode: txid is optional and any format is accepted as a
+    # user-supplied note. A well-formed txid takes the existing
+    # auto-verify path; anything else goes to admin review and is
+    # never credited until an admin verifies a real paying txid.
+    txid_well_formed = bool(tx_reference) and not validate_txid(
+        network, tx_reference)
+    admin_review = channel == 'shared' and not txid_well_formed
+    if channel == 'per_user':
+        if not tx_reference:
+            return None, (
+                'Transaction hash or payment reference is required.'), 400
+        txid_error = validate_txid(network, tx_reference)
+        if txid_error:
+            return None, txid_error, 400
+    if admin_review and amount <= 0:
+        return None, (
+            'Enter the amount you sent so admin can validate '
+            'your deposit.'), 400
+
     pending = ManualDeposit.objects.filter(
         account=account, status='pending').count()
     if pending >= MAX_PENDING_PER_ACCOUNT:
@@ -255,14 +270,23 @@ def create_manual_deposit(account, data):
     if recent >= MAX_SUBMISSIONS_PER_HOUR:
         return None, 'Too many deposit submissions. Try again later.', 429
 
-    normalized = normalize_tx_reference(tx_reference)
-    # Exact resubmission by the same user of a live/credited claim.
-    if ManualDeposit.objects.filter(
-            account=account, network=network,
-            tx_reference_normalized=normalized,
-            status__in=('pending', 'approved')).exists():
+    normalized = (normalize_tx_reference(tx_reference)
+                  if txid_well_formed else None)
+    if normalized:
+        # Exact resubmission by the same user of a live/credited claim.
+        if ManualDeposit.objects.filter(
+                account=account, network=network,
+                tx_reference_normalized=normalized,
+                status__in=('pending', 'approved')).exists():
+            return None, (
+                'This transaction has already been submitted.'), 409
+    if admin_review and ManualDeposit.objects.filter(
+            account=account, asset=asset, network=network,
+            amount=amount, proof_note=proof_note, status='pending',
+            verification_status='admin_review').exists():
         return None, (
-            'This transaction has already been submitted.'), 409
+            'An identical deposit is already pending admin '
+            'review.'), 409
     dep = ManualDeposit.objects.create(
         account=account,
         asset=asset,
@@ -275,12 +299,34 @@ def create_manual_deposit(account, data):
         destination_tag=destination_tag,
         proof_note=proof_note,
         status='pending',
-        verification_status='unverified',
+        verification_status=(
+            'admin_review' if admin_review else 'unverified'),
+        verification_reason=(
+            'Pending admin review: admin validates this deposit '
+            'before it appears in your balance.'
+            if admin_review else ''),
     )
+    if admin_review:
+        return dep, None, 201
     # Immediate verification attempt; the poller keeps retrying
     # transient/unconfirmed deposits. Never credits unverified.
     verify_and_maybe_credit(dep.id)
     dep.refresh_from_db()
+    if channel == 'shared' and not dep.credited \
+            and dep.verification_status in ('failed', 'unverified') \
+            and 'already been claimed' not in \
+            (dep.verification_reason or ''):
+        # Well-formed but not (yet) verifiable as paying the shared
+        # address: hand to admin review instead of dead-ending the
+        # user. Admin must still verify a real paying txid.
+        ManualDeposit.objects.filter(
+            id=dep.id, status='pending', credited=False).update(
+            verification_status='admin_review',
+            verification_reason=(
+                'Pending admin review. '
+                + (dep.verification_reason or '')),
+            updated_at=timezone.now())
+        dep.refresh_from_db()
     return dep, None, 201
 
 
@@ -307,6 +353,10 @@ def verify_and_maybe_credit(deposit_id):
     """
     dep = ManualDeposit.objects.filter(id=deposit_id).first()
     if dep is None or dep.status != 'pending' or dep.credited:
+        return dep
+    if dep.verification_status == 'admin_review':
+        # Waiting on an admin to supply/verify the real txid; the
+        # poller must not fail or credit it.
         return dep
     result = verify_deposit_tx(
         dep.asset, dep.network, dep.tx_reference,
@@ -457,42 +507,114 @@ def credit_verified_deposit(deposit_id):
 
 
 def approve_manual_deposit(deposit_id, admin_account, note='',
-                           request=None, verified_amount=None):
-    """Admin action: trigger re-verification (no manual crediting).
+                           request=None, verified_amount=None,
+                           tx_reference=None):
+    """Admin validation of a deposit.
 
-    ``verified_amount`` is accepted only to give a clear error: the
-    old type-an-amount approval path is removed.
+    Guardrail: admin approval can never credit by typing. The
+    admin enters the actual received amount AND the real txid;
+    the system verifies that txid on-chain pays the destination
+    address and credits the on-chain amount at >= 3 confirmations
+    (pending until then, poller completes it). A txid that did
+    not pay the address can never credit. With no txid supplied
+    this is the old re-verify action (not allowed for deposits
+    waiting in admin review, which need the real txid).
     """
-    if verified_amount is not None and str(verified_amount).strip() != '':
-        return None, (
-            'Manual amount approval is disabled. Deposits credit '
-            'automatically once on-chain verification confirms '
-            f'{REQUIRED_CONFIRMATIONS} confirmations.'), 400
     dep = ManualDeposit.objects.filter(id=deposit_id).first()
     if not dep:
         return None, 'Deposit not found.', 404
     if dep.status != 'pending' or dep.credited:
         return None, f'Deposit is already {dep.status}.', 409
+    if admin_account is not None and \
+            getattr(admin_account, 'id', None) == dep.account_id:
+        return None, 'You cannot approve your own deposit.', 403
+
+    admin_txid = ''.join(str(tx_reference or '').split())
+    admin_amount = None
+    if verified_amount is not None and str(verified_amount).strip() != '':
+        try:
+            admin_amount = parse_amount(verified_amount, dep.asset)
+        except ValueError as exc:
+            return None, str(exc), 400
+        if admin_amount <= 0:
+            return None, 'Actual received amount must be greater than zero.', 400
+
+    if dep.verification_status == 'admin_review' and not admin_txid:
+        return None, (
+            'Enter the real transaction ID you verified in the '
+            'wallet/explorer. Admin approval credits only a '
+            'transaction that actually paid the deposit address.'), 400
+    if admin_txid:
+        if admin_amount is None:
+            return None, (
+                'Enter the actual amount received in the wallet.'), 400
+        txid_error = validate_txid(dep.network, admin_txid)
+        if txid_error:
+            return None, txid_error, 400
+        normalized = normalize_tx_reference(admin_txid)
+        # Another credited/live claim of the same tx (output-level
+        # uniqueness is enforced again at credit time).
+        conflict = ManualDeposit.objects.filter(
+            network=dep.network, tx_reference_normalized=normalized,
+            status='approved').exclude(id=dep.id).exists()
+        if conflict:
+            return None, (
+                'This transaction has already been credited to '
+                'another deposit.'), 409
+        submitted_reference = dep.tx_reference
+        ManualDeposit.objects.filter(
+            id=dep.id, status='pending', credited=False).update(
+            tx_reference=admin_txid,
+            tx_reference_normalized=normalized,
+            verification_status='unverified',
+            verification_reason='Admin validating on-chain.',
+            admin_note=str(note or '').strip()[:MAX_ADMIN_NOTE_LENGTH],
+            updated_at=timezone.now())
+    else:
+        submitted_reference = dep.tx_reference
+
     dep = verify_and_maybe_credit(deposit_id)
-    if dep.credited:
+    if dep.credited or dep.verification_status == 'pending_confirmation':
         if request is not None:
             record_admin_action(
                 request=request,
-                action='MANUAL_DEPOSIT_REVERIFIED_CREDITED',
+                action=('MANUAL_DEPOSIT_ADMIN_VALIDATED_CREDITED'
+                        if dep.credited else
+                        'MANUAL_DEPOSIT_ADMIN_VALIDATED_PENDING'),
                 target_type='manual_deposit',
                 target_identifier=str(dep.id),
                 target_account=dep.account,
                 metadata={
                     'asset': dep.asset, 'network': dep.network,
                     'claimed_amount': str(dep.amount),
+                    'admin_entered_amount': (
+                        str(admin_amount) if admin_amount is not None
+                        else None),
                     'onchain_amount': str(dep.onchain_amount),
-                    'credited_amount': str(dep.verified_amount),
+                    'credited_amount': (
+                        str(dep.verified_amount) if dep.credited
+                        else None),
+                    'amount_discrepancy': (
+                        str(dep.onchain_amount - admin_amount)
+                        if admin_amount is not None
+                        and dep.onchain_amount is not None else None),
+                    'reference': dep.proof_note,
+                    'user_submitted_reference': submitted_reference,
                     'tx_reference': dep.tx_reference,
                     'output_index': dep.output_index,
                     'confirmations': dep.confirmations,
                 })
         return dep, None, 200
+    # Not verifiable as paying: back to admin review (shared mode)
+    # so the admin can correct the txid or reject; never credited.
     reason = dep.verification_reason or 'not yet verified on-chain'
+    if dep.channel == 'shared':
+        ManualDeposit.objects.filter(
+            id=dep.id, status='pending', credited=False).update(
+            verification_status='admin_review',
+            verification_reason=f'Pending admin review. {reason}',
+            updated_at=timezone.now())
+        dep.refresh_from_db()
     return None, (
         f'Deposit not credited: {reason} '
         f'({dep.confirmations}/{REQUIRED_CONFIRMATIONS} confirmations).'), 409

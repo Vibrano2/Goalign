@@ -51,9 +51,13 @@ class ManualDepositListCreateView(APIView):
         if err:
             return Response({'error': err}, status=http_status)
         return Response({
-            'message': 'Deposit submitted. It credits automatically '
-                       'once on-chain verification confirms '
-                       '3 confirmations to your address.',
+            'message': (
+                'Deposit submitted for admin validation. It will '
+                'appear in your balance after admin validates it.'
+                if dep.verification_status == 'admin_review' else
+                'Deposit submitted. It credits automatically '
+                'once on-chain verification confirms '
+                '3 confirmations to your address.'),
             'deposit': serialize_manual_deposit(dep),
         }, status=http_status)
 
@@ -101,10 +105,10 @@ class AdminManualDepositListView(APIView):
 class AdminApproveManualDepositView(APIView):
     """POST /api/admin/deposits/manual/<uuid>/approve (admin only).
 
-    Triggers on-chain re-verification. Admins cannot credit by
-    typing an amount: crediting happens only when verification
-    proves the tx pays the user's address with >= 3 confirmations,
-    for the on-chain amount.
+    Admin validation: admin enters actual received amount + real
+    txid; crediting happens only when verification proves the tx
+    pays the destination address with >= 3 confirmations, for the
+    on-chain amount. Admins cannot credit by typing alone.
     """
 
     permission_classes = [IsGoalignAdmin]
@@ -122,13 +126,22 @@ class AdminApproveManualDepositView(APIView):
             request.data.get('verified_amount')
             if request.data.get('verified_amount') is not None
             else request.data.get('verifiedAmount'))
+        tx_reference = (
+            request.data.get('tx_reference')
+            or request.data.get('txid')
+            or request.data.get('txReference'))
         dep, err, http_status = approve_manual_deposit(
             deposit_id, admin_account, note=note, request=request,
-            verified_amount=verified_amount)
+            verified_amount=verified_amount,
+            tx_reference=tx_reference)
         if err:
             return Response({'error': err}, status=http_status)
         return Response({
-            'message': 'Deposit verified on-chain and credited.',
+            'message': (
+                'Deposit verified on-chain and credited.'
+                if dep.credited else
+                'Transaction verified; it will credit automatically '
+                'at 3 confirmations.'),
             'deposit': serialize_manual_deposit(dep),
         }, status=http_status)
 

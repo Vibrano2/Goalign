@@ -258,4 +258,4 @@ class AutoDetectFlowTests(TestCase):
         })
         self.assertIsNone(dep)
         self.assertEqual(status, 400)
-        self.assertIn('detected automatically', error)
+        self.assertIn('complete transaction ID', error)
