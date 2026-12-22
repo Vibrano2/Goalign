@@ -1,313 +1,535 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import {
+  ArrowDownToLine,
+  ArrowLeftRight,
+  ArrowUpFromLine,
+  Crown,
+  Eye,
+  EyeOff,
+  HelpCircle,
+  Plus,
+  Search,
+  Star,
+  TrendingUp,
+} from 'lucide-react';
 import useAuthStore from '../store/useAuthStore';
-import { Plus, ArrowUp, ArrowRightLeft, Crown } from 'lucide-react';
-import LiveNetworkActivity from '../components/LiveNetworkActivity';
 import useWalletBalances from '../hooks/useWalletBalances';
 import { formatUSD } from '../utils/balances';
+import {
+  fetchMarketData,
+  getSavedWatchlist,
+  toggleWatchlistCoin,
+} from '../services/marketService';
+import { AVAILABLE_SYMBOLS } from '../utils/symbols';
+
+const TABS = ['Favorites', 'Spot', 'Futures'];
+
+function Sparkline({ data, positive }) {
+  if (!data || data.length < 2) return null;
+  const min = Math.min(...data);
+  const max = Math.max(...data);
+  const range = max - min || 1;
+  const width = 96;
+  const height = 28;
+  const points = data
+    .map((val, i) => {
+      const x = (i / (data.length - 1)) * width;
+      const y = height - ((val - min) / range) * height;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="h-7 w-24 max-w-full"
+      aria-hidden="true"
+      preserveAspectRatio="none"
+    >
+      <polyline
+        fill="none"
+        stroke={positive ? '#10B981' : '#EF4444'}
+        strokeWidth="1.5"
+        points={points}
+      />
+    </svg>
+  );
+}
+
+function CoinIcon({ coin, size = 'w-9 h-9' }) {
+  return (
+    <div className={`relative ${size} shrink-0`}>
+      <div className="absolute inset-0 rounded-full bg-blue-100 text-primary flex items-center justify-center font-bold text-xs">
+        {coin.symbol.charAt(0).toUpperCase()}
+      </div>
+      {coin.image && (
+        <img
+          src={coin.image}
+          alt=""
+          className={`absolute inset-0 ${size} rounded-full object-cover z-10`}
+          referrerPolicy="no-referrer"
+          onError={(e) => {
+            e.currentTarget.style.display = 'none';
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function formatPrice(price) {
+  if (typeof price !== 'number' || !Number.isFinite(price)) return '—';
+  return `$${price.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: price < 1 ? 6 : 2,
+  })}`;
+}
 
 const Home = () => {
   const navigate = useNavigate();
   const { user } = useAuthStore();
   const [coins, setCoins] = useState([]);
   const [search, setSearch] = useState('');
-  const [activeTab, setActiveTab] = useState('All');
-  const [isLoading, setIsLoading] = useState(true);
-  // Desktop Overview total: same shared calculation as Wallet/Profile.
-  const { valuation, isLoading: balancesLoading } = useWalletBalances(user);
+  const [activeTab, setActiveTab] = useState('Spot');
+  const [marketLoading, setMarketLoading] = useState(true);
+  const [marketError, setMarketError] = useState(null);
+  const [hideBalances, setHideBalances] = useState(false);
+  const [favorites, setFavorites] = useState(() => getSavedWatchlist());
 
-  useEffect(() => {
-    fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h,7d')
-      .then(res => res.json())
-      .then(data => {
-        if (Array.isArray(data)) {
-          setCoins(data);
-        }
-        setIsLoading(false);
-      })
-      .catch(err => {
-        console.error('Error fetching market data:', err);
-        setIsLoading(false);
-      });
+  // Same shared balance calculation as Wallet/Profile. Never hardcoded.
+  const {
+    valuation,
+    isLoading: balancesLoading,
+    error: balancesError,
+    priceError,
+    reload: reloadBalances,
+  } = useWalletBalances(user);
+
+  const loadMarket = useCallback(async () => {
+    setMarketLoading(true);
+    const result = await fetchMarketData();
+    setCoins(result.coins || []);
+    setMarketError(result.error || null);
+    setMarketLoading(false);
   }, []);
 
-  const filteredCoins = useMemo(() => {
-    let result = [...coins];
-    
-    // Apply search filter
-    if (search) {
-      result = result.filter(c => 
-        c.name.toLowerCase().includes(search.toLowerCase()) || 
-        c.symbol.toLowerCase().includes(search.toLowerCase())
-      );
-    }
+  useEffect(() => {
+    // Fetch-on-mount; setState happens after the awaited request.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadMarket();
+  }, [loadMarket]);
 
-    // Apply tab filter
-    if (activeTab === 'Gainers') {
-      result = result.sort((a, b) => (b.price_change_percentage_24h || 0) - (a.price_change_percentage_24h || 0));
-    } else if (activeTab === 'Losers') {
-      result = result.sort((a, b) => (a.price_change_percentage_24h || 0) - (b.price_change_percentage_24h || 0));
-    }
+  const goProtected = (path) => navigate(user ? path : '/login');
 
-    return result;
-  }, [coins, search, activeTab]);
+  const toggleFavorite = (coinId) => {
+    setFavorites(toggleWatchlistCoin(coinId));
+  };
 
-  const Sparkline = ({ data, color }) => {
-    if (!data || data.length === 0) return null;
-    const min = Math.min(...data);
-    const max = Math.max(...data);
-    const range = max - min || 1;
-    const width = 100;
-    const height = 30;
-    
-    const points = data.map((val, i) => {
-      const x = (i / (data.length - 1)) * width;
-      const y = height - ((val - min) / range) * height;
-      return `${x},${y}`;
-    }).join(' ');
-
-    return (
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-24 h-8 overflow-visible">
-        <polyline
-          fill="none"
-          stroke={color}
-          strokeWidth="1.5"
-          points={points}
-        />
-      </svg>
+  const spotPair = (coin) => `${coin.symbol.toUpperCase()}USDT`;
+  const openSpot = (coin) => {
+    const pair = spotPair(coin);
+    goProtected(
+      AVAILABLE_SYMBOLS.includes(pair) ? `/trade?symbol=${pair}` : '/trade'
     );
   };
 
+  const futuresCoins = useMemo(
+    () =>
+      coins.filter((c) => AVAILABLE_SYMBOLS.includes(spotPair(c))),
+    [coins]
+  );
+
+  const tabCoins = useMemo(() => {
+    let result;
+    if (activeTab === 'Favorites') {
+      result = coins.filter((c) => favorites.includes(c.id));
+    } else if (activeTab === 'Futures') {
+      result = futuresCoins;
+    } else {
+      result = coins;
+    }
+    const q = search.trim().toLowerCase();
+    if (q) {
+      result = result.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          c.symbol.toLowerCase().includes(q)
+      );
+    }
+    return result;
+  }, [coins, futuresCoins, favorites, activeTab, search]);
+
+  const topCoins = coins.slice(0, 4);
+  const initial = (
+    user?.displayName?.charAt(0) ||
+    user?.email?.charAt(0) ||
+    ''
+  ).toUpperCase();
+
+  const quickActions = [
+    { label: 'Deposit', icon: ArrowDownToLine, path: '/wallet' },
+    { label: 'Withdraw', icon: ArrowUpFromLine, path: '/wallet' },
+    { label: 'P2P', icon: ArrowLeftRight, path: '/p2p' },
+    { label: 'VIP', icon: Crown, path: '/vip' },
+  ];
+
   return (
     <div className="min-h-screen bg-background text-primary w-full max-w-full overflow-x-clip">
-      {/* Hero Section */}
-      <div className="bg-primary text-white py-16 px-4">
-        <div className="mx-auto w-full max-w-6xl min-w-0">
-          <div className="max-w-2xl">
-            <h1 className="text-4xl md:text-5xl font-extrabold tracking-tight mb-4">
-              Buy, trade, and hold cryptocurrencies on Goalign
-            </h1>
-            <p className="text-lg text-blue-200 mb-8">
-              Experience lightning-fast execution and smart yield strategies powered by decentralized escrow protection.
-            </p>
-            <button 
-              onClick={() => navigate(user ? '/invest' : '/register')}
-              className="bg-accent text-primary px-8 py-3 rounded-md font-bold text-lg hover:bg-opacity-100 hover:shadow-[0_0_20px_rgba(0,180,216,0.4)] hover:-translate-y-0.5 transition-all duration-300 shadow-lg"
+      {/* Top: avatar, market search, help (no notifications system exists) */}
+      <div className="bg-primary text-white">
+        <div className="mx-auto w-full max-w-6xl min-w-0 px-4 pt-4 pb-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => goProtected('/profile')}
+              aria-label={user ? 'Open profile' : 'Log in'}
+              className="w-10 h-10 shrink-0 rounded-full bg-secondary flex items-center justify-center font-bold text-white"
             >
-              {user ? 'Invest Now' : 'Get Started'}
+              {user && initial ? initial : <span aria-hidden="true">G</span>}
             </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Quick Actions */}
-      <div className="mx-auto w-full max-w-7xl px-4 -mt-8 relative z-10 mb-4 min-w-0">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 md:gap-6">
-          <div onClick={() => navigate(user ? '/wallet' : '/login')} className="bg-white rounded-xl shadow-sm border border-blue-50 p-6 flex flex-col items-center justify-center hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] hover:-translate-y-1 hover:border-blue-100 transition-all duration-300 cursor-pointer group">
-            <div className="w-14 h-14 rounded-full bg-green-50 text-green-600 flex items-center justify-center mb-3 group-hover:scale-110 group-hover:bg-green-100 transition-all duration-300">
-              <Plus size={28} strokeWidth={2.5} />
-            </div>
-            <span className="font-semibold text-primary transition-colors duration-300">Recharge</span>
-          </div>
-          
-          <div onClick={() => navigate(user ? '/wallet' : '/login')} className="bg-white rounded-xl shadow-sm border border-blue-50 p-6 flex flex-col items-center justify-center hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] hover:-translate-y-1 hover:border-blue-100 transition-all duration-300 cursor-pointer group">
-            <div className="w-14 h-14 rounded-full bg-red-50 text-red-500 flex items-center justify-center mb-3 group-hover:scale-110 group-hover:bg-red-100 transition-all duration-300">
-              <ArrowUp size={28} strokeWidth={2.5} />
-            </div>
-            <span className="font-semibold text-primary transition-colors duration-300">Withdraw</span>
-          </div>
-
-          <div onClick={() => navigate(user ? '/transfer' : '/login')} className="bg-white rounded-xl shadow-sm border border-blue-50 p-6 flex flex-col items-center justify-center hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] hover:-translate-y-1 hover:border-blue-100 transition-all duration-300 cursor-pointer group">
-            <div className="w-14 h-14 rounded-full bg-orange-50 text-orange-500 flex items-center justify-center mb-3 group-hover:scale-110 group-hover:bg-orange-100 transition-all duration-300">
-              <ArrowRightLeft size={28} strokeWidth={2.5} />
-            </div>
-            <span className="font-semibold text-primary transition-colors duration-300">Transfer</span>
-          </div>
-
-          <div onClick={() => navigate(user ? '/vip' : '/login')} className="bg-white rounded-xl shadow-sm border border-blue-50 p-6 flex flex-col items-center justify-center hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] hover:-translate-y-1 hover:border-blue-100 transition-all duration-300 cursor-pointer group">
-            <div className="w-14 h-14 rounded-full bg-yellow-50 text-yellow-600 flex items-center justify-center mb-3 group-hover:scale-110 group-hover:bg-yellow-100 transition-all duration-300 shadow-[inset_0_2px_4px_rgba(0,0,0,0.05)]">
-              <Crown size={28} strokeWidth={2.5} />
-            </div>
-            <span className="font-semibold text-primary transition-colors duration-300">VIP Plans</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Total Balance overview (logged in) -- shared Wallet/Profile calc */}
-      {user && (
-        <div className="mx-auto w-full max-w-7xl px-4 mb-4 min-w-0">
-          <button
-            type="button"
-            onClick={() => navigate('/wallet')}
-            className="w-full text-left bg-white rounded-xl shadow-sm border border-blue-50 p-6 hover:border-blue-100 transition min-w-0"
-          >
-            <div className="text-sm text-secondary font-medium mb-1">Total Balance (est.)</div>
-            <div className="text-3xl font-bold text-primary truncate">
-              {balancesLoading && !valuation ? '...' : formatUSD(valuation?.totalUSD)}
-            </div>
-            <div className="text-sm text-secondary mt-1 truncate">
-              Spot {formatUSD(valuation?.spotTotalUSD)} · Futures {formatUSD(valuation?.futuresTotalUSD)} · Earn {formatUSD(valuation?.earnTotalUSD)}
-            </div>
-          </button>
-        </div>
-      )}
-
-      {/* Dashboard Section */}
-      <div className="mx-auto w-full max-w-7xl px-4 py-8 min-w-0">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 min-w-0">
-          <div className="lg:col-span-2 min-w-0">
-            <h2 className="text-2xl font-bold mb-6">Market Trend</h2>
-            
-            <div className="bg-white rounded-xl shadow-sm border border-blue-100 overflow-hidden">
-              {/* Controls */}
-          <div className="p-4 border-b border-blue-50 flex flex-col sm:flex-row justify-between items-center gap-4 bg-blue-50/30">
-            <div className="flex space-x-2">
-              {['All', 'Gainers', 'Losers'].map(tab => (
-                <button 
-                  key={tab}
-                  onClick={() => setActiveTab(tab)}
-                  className={`px-4 py-1.5 rounded-full text-sm font-medium transition ${
-                    activeTab === tab 
-                    ? 'bg-primary text-white shadow' 
-                    : 'bg-white text-secondary hover:bg-blue-50 border border-blue-100'
-                  }`}
-                >
-                  {tab}
-                </button>
-              ))}
-            </div>
-            <div className="relative w-full sm:w-64">
-              <input 
-                type="text" 
-                placeholder="Search Coin" 
-                className="w-full pl-10 pr-4 py-2 border border-blue-200 rounded-full text-sm focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent"
+            <div className="relative flex-1 min-w-0">
+              <Search
+                size={16}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-blue-200"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search markets"
+                aria-label="Search markets"
+                className="w-full min-w-0 rounded-full bg-white/10 border border-white/15 py-2 pl-9 pr-4 text-sm text-white placeholder:text-blue-200 focus:outline-none focus:ring-2 focus:ring-accent"
               />
-              <svg className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-              </svg>
             </div>
+            <button
+              type="button"
+              onClick={() => navigate('/help')}
+              aria-label="Help center"
+              className="shrink-0 text-blue-100 hover:text-white"
+            >
+              <HelpCircle size={22} />
+            </button>
           </div>
 
-          {/* Table */}
-          <div className="overflow-x-auto max-w-full">
-            <table className="w-full min-w-[560px] text-left border-collapse">
-              <thead>
-                <tr className="text-gray-500 text-xs uppercase tracking-wider bg-gray-50/50">
-                  <th className="px-6 py-4 font-semibold">Name</th>
-                  <th className="px-6 py-4 font-semibold">Price</th>
-                  <th className="px-6 py-4 font-semibold">24h Change</th>
-                  <th className="px-6 py-4 font-semibold hidden md:table-cell">Market Cap</th>
-                  <th className="px-6 py-4 font-semibold hidden lg:table-cell">7d Trend</th>
-                  <th className="px-6 py-4 font-semibold text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-blue-50">
-                {filteredCoins.map((coin) => {
-                  const change24h = coin.price_change_percentage_24h || 0;
-                  const isPositive24h = change24h >= 0;
-                  const price = coin.current_price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
-                  const mcap = coin.market_cap ? coin.market_cap.toLocaleString('en-US') : '-';
-                  
-                  // Sparkline calculation
-                  const sparklineData = coin.sparkline_in_7d?.price || [];
-                  const sparklineColor = isPositive24h ? '#10B981' : '#EF4444'; // green : red
+          {/* Total asset value */}
+          <div className="mt-6 min-w-0">
+            <div className="flex items-center gap-2 text-sm text-blue-200">
+              <span>Total asset value (est.)</span>
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => setHideBalances((v) => !v)}
+                  aria-label={hideBalances ? 'Show balances' : 'Hide balances'}
+                  className="text-blue-200 hover:text-white"
+                >
+                  {hideBalances ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              )}
+            </div>
 
-                  // Generate a distinct background color based on the symbol for fallback
-                  const getCoinColor = (symbol) => {
-                    const s = symbol.toLowerCase();
-                    if (s === 'btc') return 'bg-[#3b2a1a] text-[#f7931a]';
-                    if (s === 'eth') return 'bg-[#1a233b] text-[#627eea]';
-                    if (s === 'sol') return 'bg-[#113125] text-[#14f195]';
-                    if (s === 'xrp') return 'bg-[#1a1a1a] text-[#ffffff]';
-                    if (s === 'ada') return 'bg-[#101935] text-[#0033ad]';
-                    if (s === 'avax') return 'bg-[#3b1a1a] text-[#e84142]';
-                    if (s === 'doge') return 'bg-[#3b351a] text-[#c2a633]';
-                    return 'bg-blue-100 text-primary';
-                  };
-
-                  const coinColorClass = getCoinColor(coin.symbol);
-
-                  return (
-                    <tr key={coin.id} className="hover:bg-blue-50/50 transition-colors group cursor-pointer" onClick={() => navigate('/trade')}>
-                      <td className="px-6 py-4">
-                        <div className="flex items-center">
-                          <button className="text-gray-400 hover:text-accent mr-4 focus:outline-none">
-                            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                              <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
-                            </svg>
-                          </button>
-                          
-                          <div className="relative w-8 h-8 mr-3 rounded-full flex-shrink-0">
-                            {/* Fallback Initial */}
-                            <div className={`absolute inset-0 rounded-full flex items-center justify-center font-bold text-xs ${coinColorClass}`}>
-                              {coin.symbol.charAt(0).toUpperCase()}
-                            </div>
-                            {/* Actual Image Logo */}
-                            {coin.image && (
-                              <img 
-                                src={coin.image} 
-                                alt={coin.name} 
-                                className="absolute inset-0 w-8 h-8 rounded-full object-cover z-10 bg-transparent" 
-                                referrerPolicy="no-referrer"
-                                onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                              />
-                            )}
-                          </div>
-
-                          <div>
-                            <div className="font-bold text-primary text-base">{coin.name}</div>
-                            <div className="text-xs text-gray-400 uppercase font-semibold">{coin.symbol}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 font-medium">${price}</td>
-                      <td className={`px-6 py-4 font-medium ${isPositive24h ? 'text-green-500' : 'text-red-500'}`}>
-                        {isPositive24h ? '+' : ''}{change24h.toFixed(2)}%
-                      </td>
-                      <td className="px-6 py-4 text-gray-500 hidden md:table-cell">
-                        ${mcap}
-                      </td>
-                      <td className="px-6 py-4 hidden lg:table-cell">
-                        <Sparkline data={sparklineData} color={sparklineColor} />
-                      </td>
-                      <td className="px-6 py-4 text-right">
-                        <button className="text-accent font-semibold text-sm hover:underline opacity-0 group-hover:opacity-100 transition-opacity">
-                          Trade
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {isLoading && (
-                  <tr>
-                    <td colSpan="6" className="px-6 py-12 text-center text-gray-500">
-                      Loading market data from CoinGecko...
-                    </td>
-                  </tr>
-                )}
-                {!isLoading && filteredCoins.length === 0 && (
-                  <tr>
-                    <td colSpan="6" className="px-6 py-12 text-center text-gray-500">
-                      No coins found.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+            {!user ? (
+              <div className="mt-2 min-w-0">
+                <p className="text-blue-100 text-sm">
+                  Log in to see your balance and trade.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/register')}
+                    className="bg-accent text-primary px-5 py-2.5 rounded-md font-bold hover:shadow-[0_0_20px_rgba(0,180,216,0.4)] transition"
+                  >
+                    Create account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/login')}
+                    className="border border-white/30 px-5 py-2.5 rounded-md font-semibold hover:bg-white/10 transition"
+                  >
+                    Log in
+                  </button>
+                </div>
+              </div>
+            ) : balancesLoading && !valuation ? (
+              <div
+                className="mt-3 h-10 w-48 max-w-full animate-pulse rounded bg-white/15"
+                aria-label="Loading balance"
+              />
+            ) : balancesError && !valuation ? (
+              <div className="mt-2 text-sm text-blue-100">
+                <p>Couldn&apos;t load your balance.</p>
+                <button
+                  type="button"
+                  onClick={reloadBalances}
+                  className="mt-2 underline font-semibold text-white"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (
+              <div className="mt-1 flex flex-wrap items-end justify-between gap-3 min-w-0">
+                <div className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/wallet')}
+                    className="text-3xl sm:text-4xl font-extrabold tracking-tight truncate max-w-full text-left"
+                  >
+                    {hideBalances ? '••••••' : formatUSD(valuation?.totalUSD)}
+                  </button>
+                  <div className="text-xs sm:text-sm text-blue-200 mt-1 truncate">
+                    {hideBalances
+                      ? 'Balances hidden'
+                      : `Spot ${formatUSD(valuation?.spotTotalUSD)} · Futures ${formatUSD(valuation?.futuresTotalUSD)} · Earn ${formatUSD(valuation?.earnTotalUSD)}`}
+                  </div>
+                  {priceError && (
+                    <div className="text-xs text-amber-200 mt-1">
+                      Live prices unavailable — total may be incomplete.
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/wallet')}
+                  className="shrink-0 inline-flex items-center gap-1.5 bg-accent text-primary px-4 py-2.5 rounded-full font-bold text-sm hover:shadow-[0_0_20px_rgba(0,180,216,0.4)] transition"
+                >
+                  <Plus size={17} strokeWidth={2.5} /> Add funds
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
-          
-      {/* Live Network Activity Section */}
-      <div className="lg:col-span-1 min-w-0">
-        <h2 className="text-2xl font-bold mb-6 opacity-0 hidden lg:block">Network</h2>
-        <LiveNetworkActivity />
+
+      <div className="mx-auto w-full max-w-6xl min-w-0 px-4">
+        {/* Quick actions */}
+        <div className="grid grid-cols-4 gap-2 sm:gap-4 -mt-0 py-5">
+          {quickActions.map(({ label, icon: Icon, path }) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => goProtected(path)}
+              className="min-w-0 bg-white rounded-xl shadow-sm border border-blue-50 py-4 px-1 flex flex-col items-center gap-2 hover:border-blue-100 hover:-translate-y-0.5 transition"
+            >
+              <span className="w-11 h-11 rounded-full bg-blue-50 text-secondary flex items-center justify-center">
+                <Icon size={22} strokeWidth={2.2} />
+              </span>
+              <span className="text-xs sm:text-sm font-semibold truncate max-w-full">
+                {label}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        {/* VIP info banner: real fee tiers from the VIP page, no offer claim */}
+        <button
+          type="button"
+          onClick={() => goProtected('/vip')}
+          className="w-full min-w-0 text-left rounded-xl bg-gradient-to-r from-primary to-secondary text-white p-4 sm:p-5 flex items-center gap-3 hover:shadow-lg transition"
+        >
+          <Crown size={26} className="shrink-0 text-accent" aria-hidden="true" />
+          <span className="min-w-0">
+            <span className="block font-bold truncate">VIP fee tiers</span>
+            <span className="block text-xs sm:text-sm text-blue-100">
+              Taker fees from 0.10% down to 0.02% by VIP level. Levels are
+              set by the platform — see how it works.
+            </span>
+          </span>
+        </button>
+        <p className="mt-2 text-[11px] leading-snug text-secondary">
+          Risk notice: crypto prices are volatile and you can lose money.
+          Nothing here is financial advice or a promise of returns.
+        </p>
+
+        {/* 2x2 market cards (4 across on desktop) */}
+        <h2 className="text-lg sm:text-2xl font-bold mt-7 mb-3 flex items-center gap-2">
+          <TrendingUp size={20} className="text-secondary" aria-hidden="true" />
+          Markets
+        </h2>
+        {marketLoading ? (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3" aria-label="Loading markets">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="h-32 animate-pulse rounded-xl bg-white border border-blue-50" />
+            ))}
+          </div>
+        ) : marketError && topCoins.length === 0 ? (
+          <div className="rounded-xl bg-white border border-blue-50 p-6 text-center text-sm text-secondary">
+            <p>Market data unavailable right now.</p>
+            <button
+              type="button"
+              onClick={loadMarket}
+              className="mt-2 font-semibold text-secondary underline"
+            >
+              Retry
+            </button>
+          </div>
+        ) : topCoins.length === 0 ? (
+          <div className="rounded-xl bg-white border border-blue-50 p-6 text-center text-sm text-secondary">
+            No market data yet.
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {topCoins.map((coin) => {
+              const change = coin.price_change_percentage_24h || 0;
+              const positive = change >= 0;
+              return (
+                <button
+                  key={coin.id}
+                  type="button"
+                  onClick={() => openSpot(coin)}
+                  className="min-w-0 text-left bg-white rounded-xl shadow-sm border border-blue-50 p-3 sm:p-4 hover:border-blue-100 transition"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <CoinIcon coin={coin} size="w-7 h-7" />
+                    <span className="font-bold uppercase truncate">
+                      {coin.symbol}
+                    </span>
+                    <span
+                      className={`ml-auto text-xs font-semibold ${positive ? 'text-green-600' : 'text-red-500'}`}
+                    >
+                      {positive ? '+' : ''}
+                      {change.toFixed(2)}%
+                    </span>
+                  </span>
+                  <span className="block mt-2 font-bold truncate">
+                    {formatPrice(coin.current_price)}
+                  </span>
+                  <span className="block mt-1">
+                    <Sparkline
+                      data={coin.sparkline_in_7d?.price || []}
+                      positive={positive}
+                    />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Tabs: Favorites / Spot / Futures (no Stocks product exists) */}
+        <div
+          className="mt-7 flex gap-1 overflow-x-auto hide-scrollbar max-w-full"
+          role="tablist"
+          aria-label="Market lists"
+        >
+          {TABS.map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab}
+              onClick={() => setActiveTab(tab)}
+              className={`shrink-0 px-4 py-2 rounded-full text-sm font-semibold transition ${
+                activeTab === tab
+                  ? 'bg-primary text-white shadow'
+                  : 'bg-white text-secondary border border-blue-100 hover:bg-blue-50'
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-3 mb-10 bg-white rounded-xl shadow-sm border border-blue-100 overflow-hidden min-w-0">
+          {marketLoading ? (
+            <div className="p-4 space-y-3" aria-label="Loading market list">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <div key={i} className="h-12 animate-pulse rounded bg-blue-50" />
+              ))}
+            </div>
+          ) : marketError && coins.length === 0 ? (
+            <div className="px-4 py-10 text-center text-sm text-secondary">
+              <p>Couldn&apos;t load markets.</p>
+              <button
+                type="button"
+                onClick={loadMarket}
+                className="mt-2 font-semibold underline"
+              >
+                Retry
+              </button>
+            </div>
+          ) : tabCoins.length === 0 ? (
+            <div className="px-4 py-10 text-center text-sm text-secondary">
+              {search
+                ? `No markets match “${search}”.`
+                : activeTab === 'Favorites'
+                  ? 'No favorites yet. Tap the star on any market to add it here.'
+                  : 'No markets available.'}
+            </div>
+          ) : (
+            <ul className="divide-y divide-blue-50">
+              {tabCoins.map((coin) => {
+                const change = coin.price_change_percentage_24h || 0;
+                const positive = change >= 0;
+                const isFavorite = favorites.includes(coin.id);
+                return (
+                  <li key={coin.id} className="flex items-center gap-2 px-3 sm:px-4 py-3 min-w-0 hover:bg-blue-50/50">
+                    <button
+                      type="button"
+                      onClick={() => toggleFavorite(coin.id)}
+                      aria-label={
+                        isFavorite
+                          ? `Remove ${coin.symbol.toUpperCase()} from favorites`
+                          : `Add ${coin.symbol.toUpperCase()} to favorites`
+                      }
+                      className={isFavorite ? 'text-amber-400 shrink-0' : 'text-gray-300 hover:text-amber-400 shrink-0'}
+                    >
+                      <Star size={18} fill={isFavorite ? 'currentColor' : 'none'} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        activeTab === 'Futures'
+                          ? goProtected('/futures')
+                          : openSpot(coin)
+                      }
+                      className="flex flex-1 items-center gap-3 min-w-0 text-left"
+                    >
+                      <CoinIcon coin={coin} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-bold truncate">
+                          {activeTab === 'Futures'
+                            ? `${coin.symbol.toUpperCase()}/USDT`
+                            : coin.name}
+                        </span>
+                        <span className="block text-xs text-gray-400 uppercase font-semibold truncate">
+                          {activeTab === 'Futures'
+                            ? 'Futures'
+                            : coin.symbol}
+                        </span>
+                      </span>
+                      <span className="hidden sm:block shrink-0">
+                        <Sparkline
+                          data={coin.sparkline_in_7d?.price || []}
+                          positive={positive}
+                        />
+                      </span>
+                      <span className="shrink-0 text-right">
+                        <span className="block font-semibold">
+                          {formatPrice(coin.current_price)}
+                        </span>
+                        <span
+                          className={`block text-xs font-semibold ${positive ? 'text-green-600' : 'text-red-500'}`}
+                        >
+                          {positive ? '+' : ''}
+                          {change.toFixed(2)}%
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {activeTab === 'Futures' && (
+          <p className="-mt-8 mb-10 text-[11px] text-secondary">
+            Prices shown are spot market prices. Futures trading carries
+            additional risk, including liquidation.
+          </p>
+        )}
       </div>
     </div>
-  </div>
-</div>
   );
 };
 
