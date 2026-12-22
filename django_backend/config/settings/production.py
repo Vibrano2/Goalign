@@ -3,7 +3,7 @@ import sys
 
 DEBUG = False
 
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 # Fail closed: production must configure its own secret, hosts, and CORS
 # origins explicitly. No wildcard or known-value fallbacks.
@@ -32,6 +32,11 @@ if not EMAIL_HOST or not DEFAULT_FROM_EMAIL:
     sys.exit(1)
 
 ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', '').split(',') if h.strip()]
+# Railway/Render inject the public hostname; allow it without hardcoding.
+for _var in ('RAILWAY_PUBLIC_DOMAIN', 'RENDER_EXTERNAL_HOSTNAME'):
+    _host = os.getenv(_var, '').strip()
+    if _host and _host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_host)
 if not ALLOWED_HOSTS or '*' in ALLOWED_HOSTS:
     print('FATAL: ALLOWED_HOSTS must list explicit hosts in production.')
     sys.exit(1)
@@ -49,12 +54,17 @@ if database_url:
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
             'NAME': url.path[1:],
-            'USER': url.username,
-            'PASSWORD': url.password,
+            'USER': unquote(url.username or ''),
+            'PASSWORD': unquote(url.password or ''),
             'HOST': url.hostname,
             'PORT': url.port or 5432,
         }
     }
+    # Honor ?sslmode=require (Neon / Railway public URL); internal
+    # Railway DATABASE_URL has no sslmode and stays plain.
+    _sslmode = parse_qs(url.query).get('sslmode', [None])[0]
+    if _sslmode:
+        DATABASES['default']['OPTIONS'] = {'sslmode': _sslmode}
 else:
     DATABASES = {
         'default': {
@@ -78,6 +88,7 @@ if ENABLE_MOCK_FINANCE:
 
 # Security Settings
 SECURE_SSL_REDIRECT = True
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
 SECURE_HSTS_SECONDS = 31536000

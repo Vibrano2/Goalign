@@ -172,3 +172,30 @@ except SystemExit:
         })
         self.assertIn('EXIT', out)
         self.assertIn('EMAIL_HOST', out)
+
+
+    def test_database_url_sslmode_honored(self):
+        script = """
+import os
+os.environ.update({
+ 'ALLOWED_HOSTS': 'api.goaling.us',
+ 'CORS_ALLOWED_ORIGINS': 'https://goaling.us',
+ 'SECRET_KEY': 'z' * 48,
+ 'EMAIL_HOST': 'smtp.example.com',
+ 'DEFAULT_FROM_EMAIL': 'noreply@example.com',
+ 'ENABLE_MOCK_FINANCE': 'false',
+ 'DATABASE_URL': 'postgresql://u:p%40ss@db.example.com:5432/goalign?sslmode=require',
+ 'RAILWAY_PUBLIC_DOMAIN': 'goalign.up.railway.app',
+})
+import config.settings.production as prod
+print(prod.DATABASES['default'].get('OPTIONS'))
+print(prod.DATABASES['default']['PASSWORD'])
+print(prod.ALLOWED_HOSTS)
+"""
+        import subprocess
+        result = subprocess.run(
+            [sys.executable, '-c', script], capture_output=True, text=True,
+            cwd=os.path.dirname(os.path.dirname(__file__)))
+        self.assertIn("{'sslmode': 'require'}", result.stdout)
+        self.assertIn('p@ss', result.stdout)
+        self.assertIn('goalign.up.railway.app', result.stdout)
