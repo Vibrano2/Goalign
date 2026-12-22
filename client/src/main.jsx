@@ -61,6 +61,12 @@ async function fetchWithAuth(args, retried) {
 
   const newAccessToken = await refreshAccessToken();
   if (!newAccessToken) {
+    if (getRefreshToken()) {
+      // Transient refresh failure (429/5xx/network): the stored
+      // session is still valid, so don't clear it or bounce to
+      // /login -- surface the original 401 and let a reload retry.
+      return response;
+    }
     clearTokens();
     useAuthStore.setState({ user: null, loading: false });
     if (!['/login', '/register'].includes(window.location.pathname)) {

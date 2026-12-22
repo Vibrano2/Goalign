@@ -4,6 +4,7 @@ import { toZonedTime } from 'date-fns-tz';
 import useAuthStore from '../store/useAuthStore';
 import { AVAILABLE_SYMBOLS } from '../utils/symbols';
 import { API_BASE_URL } from '../utils/api';
+import { fetchKlines } from '../utils/marketData';
 const FUTURES_SYMBOLS = AVAILABLE_SYMBOLS.filter(sym => sym.endsWith('USDT') || sym.endsWith('PERP') || sym.endsWith('USD'));
 
 const TIMEFRAMES = [
@@ -42,6 +43,7 @@ const Futures = () => {
   const [balances, setBalances] = useState({ USDT: 0 });
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState('');
+  const [chartError, setChartError] = useState('');
 
   const fetchBalancesAndPositions = async () => {
     if (!user) return;
@@ -200,13 +202,14 @@ const Futures = () => {
         toolTip.style.top = y + 'px';
       });
 
-      // Fetch historical data from Bybit via Vite proxy
-      fetch(`/bybit-api/v5/market/kline?category=linear&symbol=${symbol}&interval=${interval}&limit=200`)
-        .then(res => res.json())
-        .then(data => {
-          if (data.retCode === 0 && data.result.list) {
+      // Fetch historical data via the backend market-data proxy
+      // (production-safe; the old /bybit-api path was dev-only).
+      setChartError('');
+      fetchKlines('linear', symbol, interval)
+        .then(list => {
+          if (list.length > 0) {
             // Bybit returns newest to oldest, we need oldest to newest
-            const reversedList = [...data.result.list].reverse();
+            const reversedList = [...list].reverse();
             const formattedData = reversedList.map(d => {
               const rawTime = parseInt(d[0]) / 1000;
               const time = timeToTz(rawTime, 'America/New_York');
@@ -221,6 +224,10 @@ const Futures = () => {
             candlestickSeries.setData(formattedData);
             chart.timeScale().fitContent();
           }
+        })
+        .catch(() => {
+          setChartError('Chart history unavailable right now. Live prices may still update.');
+          try { candlestickSeries.setData([]); } catch { /* chart already removed */ }
         });
 
       // Connect WebSockets for Ticker and Klines via Vite proxy
@@ -240,7 +247,8 @@ const Futures = () => {
       };
 
       ws.onmessage = (event) => {
-        const payload = JSON.parse(event.data);
+        let payload;
+        try { payload = JSON.parse(event.data); } catch { return; }
         
         if (payload.topic === `kline.${interval}.${symbol}`) {
           const klines = payload.data;
@@ -381,6 +389,9 @@ const Futures = () => {
         {/* Chart Area */}
         <div className="flex-1 border-r border-white/10 relative min-h-[400px] bg-[#020344]">
           <div ref={chartContainerRef} className="absolute inset-0" />
+          {chartError && (
+            <div className="absolute top-0 left-0 right-0 z-10 px-4 py-2 text-xs font-semibold text-amber-200 bg-amber-900/60">{chartError}</div>
+          )}
         </div>
 
         {/* Order Entry Panel */}

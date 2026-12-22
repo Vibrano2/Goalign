@@ -4,6 +4,7 @@ import { toZonedTime } from 'date-fns-tz';
 import useAuthStore from '../store/useAuthStore';
 import { AVAILABLE_SYMBOLS } from '../utils/symbols';
 import { API_BASE_URL } from '../utils/api';
+import { fetchKlines } from '../utils/marketData';
 const SPOT_SYMBOLS = AVAILABLE_SYMBOLS.filter(sym => !sym.includes('-') && !sym.endsWith('PERP'));
 
 const TIMEFRAMES = [
@@ -48,6 +49,7 @@ const Trade = () => {
   const [balances, setBalances] = useState({ USDT: 0, BTC: 0 });
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState('');
+  const [chartError, setChartError] = useState('');
   const [sliderValue, setSliderValue] = useState(0);
 
   const fetchBalances = async () => {
@@ -327,11 +329,12 @@ const Trade = () => {
       
       seriesRef.current = series;
 
-      // Fetch historical data from Bybit via Vite proxy
-      fetch(`/bybit-api/v5/market/kline?category=spot&symbol=${symbol}&interval=${interval}&limit=200`)
-        .then(res => res.json())
-        .then(resData => {
-          const data = (resData.retCode === 0 && resData.result.list) ? [...resData.result.list].reverse() : [];
+      // Fetch historical data via the backend market-data proxy
+      // (production-safe; the old /bybit-api path was dev-only).
+      setChartError('');
+      fetchKlines('spot', symbol, interval)
+        .then(list => {
+          const data = [...list].reverse();
           
           if (chartType === 'Baseline' && data.length > 0) {
             series.applyOptions({
@@ -422,9 +425,15 @@ const Trade = () => {
           });
           
           chart.timeScale().fitContent();
+        })
+        .catch(() => {
+          // Upstream unreachable: honest empty state, no crash. Live
+          // WebSocket updates below can still populate the chart.
+          setChartError('Chart history unavailable right now. Live prices may still update.');
+          try { series.setData([]); volumeSeries.setData([]); } catch { /* chart already removed */ }
         });
 
-      // Connect WebSockets for Ticker and Klines via Vite proxy
+      // Connect WebSockets for Ticker and Klines
       if (wsRef.current) wsRef.current.close();
       
       const ws = new WebSocket('wss://stream.bybit.com/v5/public/spot');
@@ -442,7 +451,8 @@ const Trade = () => {
       };
 
       ws.onmessage = (event) => {
-        const payload = JSON.parse(event.data);
+        let payload;
+        try { payload = JSON.parse(event.data); } catch { return; }
         
         // Kline data
         if (payload.topic === `kline.${interval}.${symbol}`) {
@@ -650,6 +660,9 @@ const Trade = () => {
                 Zoom Out
               </button>
             </div>
+            {chartError && (
+              <div className="px-6 py-2 text-xs font-semibold text-amber-700 bg-amber-50 border-b border-amber-100">{chartError}</div>
+            )}
             <div className="flex flex-col flex-1 relative">
                 <div ref={chartContainerRef} className="w-full bg-white relative" style={{ height: '350px' }} />
                 <div ref={volumeContainerRef} className="w-full bg-white relative border-t border-blue-50" style={{ height: '150px' }} />

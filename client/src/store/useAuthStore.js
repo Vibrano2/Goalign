@@ -32,7 +32,10 @@ async function authRequest(path, body, fallbackError) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || data.detail || fallbackError);
+    const err = new Error(data.error || data.detail || fallbackError);
+    err.data = data;
+    err.totpRequired = Boolean(data.totp_required);
+    throw err;
   }
   return data;
 }
@@ -40,10 +43,12 @@ async function authRequest(path, body, fallbackError) {
 const useAuthStore = create((set) => ({
   user: null,
   loading: true,
-  login: async (email, password) => {
+  login: async (email, password, totpCode) => {
+    const body = { email, password };
+    if (totpCode) body.totp_code = totpCode;
     const data = await authRequest(
       '/api/auth/login',
-      { email, password },
+      body,
       'Failed to login'
     );
     setTokens(data);
@@ -82,20 +87,40 @@ const useAuthStore = create((set) => ({
   },
 }));
 
-// Restore the session on load: if a refresh token is stored, /api/auth/me
-// succeeds via the interceptor's refresh-and-retry flow in main.jsx.
+// Restore the session on load. This module is imported (via App) before
+// main.jsx installs the fetch interceptor, so restore must NOT rely on
+// it: explicitly exchange the stored refresh token first, then call
+// /api/auth/me with the fresh access token attached by hand. Relying on
+// the interceptor here made every reload/direct load call /me
+// unauthenticated, 401, and delete the refresh token (page-test bug).
 (async () => {
   if (!getRefreshToken()) {
+    // No stored session: no network calls, protected routes bounce to
+    // /login via the route guard.
     useAuthStore.setState({ user: null, loading: false });
     return;
   }
   try {
-    const res = await fetch(`${API_BASE_URL}/api/auth/me`);
+    const accessToken = await refreshAccessToken();
+    if (!accessToken) {
+      // refreshAccessToken clears tokens only when the backend rejects
+      // the refresh token (expired/invalid/blacklisted); on a network
+      // error the token survives for a later retry.
+      useAuthStore.setState({ user: null, loading: false });
+      return;
+    }
+    const res = await fetch(`${API_BASE_URL}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
     if (res.ok) {
       const account = await res.json();
       useAuthStore.setState({ user: normalizeUser(account), loading: false });
-    } else {
+    } else if (res.status === 401 || res.status === 403) {
       clearTokens();
+      useAuthStore.setState({ user: null, loading: false });
+    } else {
+      // Transient server error: keep the session tokens, just render
+      // logged-out for this load rather than destroying the session.
       useAuthStore.setState({ user: null, loading: false });
     }
   } catch {

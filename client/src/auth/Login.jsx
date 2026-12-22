@@ -7,6 +7,8 @@ const Login = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
+  const [totpRequired, setTotpRequired] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
@@ -18,10 +20,11 @@ const Login = () => {
     setLoading(true);
     
     try {
-      await login(email, password);
+      await login(email, password, totpRequired ? totpCode.trim() : undefined);
 
       navigate('/');
     } catch (err) {
+      if (err.totpRequired) setTotpRequired(true);
       setError(err.message || 'Failed to login');
     } finally {
       setLoading(false);
@@ -93,6 +96,27 @@ const Login = () => {
               </div>
             </div>
 
+            {totpRequired && (
+              <div>
+                <label className="block text-sm font-medium text-secondary">
+                  Authenticator code (2FA)
+                </label>
+                <div className="mt-1">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    required
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    placeholder="6-digit code"
+                    className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm font-mono"
+                  />
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center justify-between">
               <div className="flex items-center">
                 <input
@@ -119,7 +143,7 @@ const Login = () => {
                 disabled={loading}
                 className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-primary bg-accent hover:bg-opacity-90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent transition disabled:opacity-50"
               >
-                {loading ? 'Signing in...' : 'Sign in'}
+                {loading ? 'Signing in...' : totpRequired ? 'Verify and sign in' : 'Sign in'}
               </button>
             </div>
           </form>

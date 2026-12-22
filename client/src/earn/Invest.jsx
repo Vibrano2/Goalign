@@ -9,21 +9,13 @@ const PLEDGE_PRODUCTS = [
   { asset: 'ETH', apy: 0.06, min: 0.01 }
 ];
 
-export const DEFAULT_QUANTIFY_PLANS = [
-  { id: 1, title: 'USDT Arbitrage 1 day quantitative trading', days: 1, dailyInterest: 0.28, min: 10, max: 100, soldOut: 12 },
-  { id: 2, title: 'USDT Arbitrage 2 days quantitative trading', days: 2, dailyInterest: 0.35, min: 100, max: 500, soldOut: 45 },
-  { id: 3, title: 'USDT Arbitrage 30 days quantitative trading', days: 30, dailyInterest: 0.50, min: 500, max: 1000, soldOut: 78 },
-  { id: 4, title: 'USDT Arbitrage 90 days quantitative trading', days: 90, dailyInterest: 0.80, min: 1000, max: 5000, soldOut: 89 },
-  { id: 5, title: 'USDT Arbitrage 180 days quantitative trading', days: 180, dailyInterest: 1.20, min: 5000, max: 10000, soldOut: 95 },
-  { id: 6, title: 'USDT Arbitrage 360 days quantitative trading', days: 360, dailyInterest: 2.00, min: 10000, max: 50000, soldOut: 98 },
-];
 
 const Invest = () => {
   const { user } = useAuthStore();
   const [activeMainTab, setActiveMainTab] = useState('Quantify');
   const [quantifyFilter, setQuantifyFilter] = useState('All');
   
-  const [quantifyPlans, setQuantifyPlans] = useState(DEFAULT_QUANTIFY_PLANS);
+  const [quantifyPlans, setQuantifyPlans] = useState([]);
   const [balances, setBalances] = useState({});
   const [pledges, setPledges] = useState([]);
   const [pledgeAmounts, setPledgeAmounts] = useState({});
@@ -42,7 +34,7 @@ const Invest = () => {
         }
       }
     } catch (err) {
-      // Keep DEFAULT_QUANTIFY_PLANS on network error
+      // Plans come from the server only; none shown if unavailable.
     }
   };
 

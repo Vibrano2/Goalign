@@ -7,7 +7,7 @@ export default function SecurityVerificationPanel({ dark = true }) {
   const [status, setStatus] = useState(null);
   const [otpInput, setOtpInput] = useState('');
   const [otpSentMsg, setOtpSentMsg] = useState('');
-  const [devOtp, setDevOtp] = useState('');
+  const [password, setPassword] = useState('');
 
   const [setupData, setSetupData] = useState(null);
   const [totpCode, setTotpCode] = useState('');
@@ -54,7 +54,6 @@ export default function SecurityVerificationPanel({ dark = true }) {
         setError(data.error || 'Could not send verification code.');
       } else {
         setOtpSentMsg(data.message || 'Verification code sent.');
-        if (data.dev_otp) setDevOtp(data.dev_otp);
       }
     } catch {
       setError('Network error sending code.');
@@ -81,7 +80,6 @@ export default function SecurityVerificationPanel({ dark = true }) {
         setMessage(data.message || 'Email verified!');
         setStatus(data.security);
         setOtpInput('');
-        setDevOtp('');
         setOtpSentMsg('');
       }
     } catch {
@@ -99,6 +97,11 @@ export default function SecurityVerificationPanel({ dark = true }) {
       const res = await fetch(`${API_BASE_URL}/api/auth/2fa/setup`, {
         method: 'POST',
         headers: authHeaders(),
+        body: JSON.stringify({
+          password,
+          // Re-setup while enabled also requires a current code.
+          code: disableCode.trim() || undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -122,7 +125,7 @@ export default function SecurityVerificationPanel({ dark = true }) {
       const res = await fetch(`${API_BASE_URL}/api/auth/2fa/enable`, {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ code: totpCode.trim() }),
+        body: JSON.stringify({ password, code: totpCode.trim() }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -132,6 +135,7 @@ export default function SecurityVerificationPanel({ dark = true }) {
         setStatus(data.security);
         setSetupData(null);
         setTotpCode('');
+        setPassword('');
       }
     } catch {
       setError('Network error enabling 2FA.');
@@ -149,7 +153,7 @@ export default function SecurityVerificationPanel({ dark = true }) {
       const res = await fetch(`${API_BASE_URL}/api/auth/2fa/disable`, {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ code: disableCode.trim() }),
+        body: JSON.stringify({ password, code: disableCode.trim() }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -158,6 +162,7 @@ export default function SecurityVerificationPanel({ dark = true }) {
         setMessage(data.message || '2FA disabled.');
         setStatus(data.security);
         setDisableCode('');
+        setPassword('');
       }
     } catch {
       setError('Network error disabling 2FA.');
@@ -227,11 +232,6 @@ export default function SecurityVerificationPanel({ dark = true }) {
                 Send 6-Digit Code
               </button>
               {otpSentMsg && <div className="text-xs text-emerald-400">{otpSentMsg}</div>}
-              {devOtp && (
-                <div className="text-xs font-mono text-amber-300">
-                  Dev OTP: <strong>{devOtp}</strong>
-                </div>
-              )}
               <form onSubmit={handleVerifyOtp} className="flex gap-2">
                 <input
                   type="text"
@@ -268,51 +268,73 @@ export default function SecurityVerificationPanel({ dark = true }) {
             </span>
           </div>
 
-          {!status?.totp_enabled ? (
-            !setupData ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleSetup2FA}
-                className="px-4 py-2 rounded-lg bg-[#00B4D8] text-slate-950 font-bold text-xs hover:opacity-90 disabled:opacity-50"
-              >
-                Set Up 2FA
-              </button>
-            ) : (
-              <div className="space-y-3">
-                <div className="bg-white p-2 rounded-lg inline-block">
-                  <QRCodeSVG value={setupData.otpauth_uri} size={112} level="M" />
-                </div>
-                <div className={`text-xs font-mono break-all ${subText}`}>
-                  Secret: <strong>{setupData.secret}</strong>
-                </div>
-                <form onSubmit={handleEnable2FA} className="flex gap-2">
-                  <input
-                    type="text"
-                    maxLength={6}
-                    value={totpCode}
-                    onChange={(e) => setTotpCode(e.target.value)}
-                    placeholder="6-digit app code"
-                    className={`${inputClass} flex-1`}
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy || totpCode.trim().length !== 6}
-                    className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 disabled:opacity-50"
-                  >
-                    Enable
-                  </button>
-                </form>
+          <div className="space-y-2 mb-3">
+            <label className={`text-xs ${subText}`}>
+              Current password (required to set up, replace, or disable 2FA)
+            </label>
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Current password"
+              className={`${inputClass} w-full`}
+            />
+          </div>
+
+          {setupData ? (
+            <div className="space-y-3">
+              <div className="bg-white p-2 rounded-lg inline-block">
+                <QRCodeSVG value={setupData.otpauth_uri} size={112} level="M" />
               </div>
-            )
-          ) : (
-            <form onSubmit={handleDisable2FA} className="space-y-2">
+              <div className={`text-xs font-mono break-all ${subText}`}>
+                Secret: {setupData.secret}
+              </div>
               <p className={`text-xs ${subText}`}>
-                Enter a current 6-digit code from your authenticator app to disable 2FA.
+                Scan with your authenticator app, then enter a code to enable.
+                This secret is shown only now.
+              </p>
+              <form onSubmit={handleEnable2FA} className="flex gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  placeholder="6-digit app code"
+                  className={`${inputClass} flex-1`}
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !password || totpCode.trim().length !== 6}
+                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  Enable
+                </button>
+              </form>
+            </div>
+          ) : !status?.totp_enabled ? (
+            <button
+              type="button"
+              disabled={busy || !password}
+              onClick={handleSetup2FA}
+              className="px-4 py-2 rounded-lg bg-[#00B4D8] text-slate-950 font-bold text-xs hover:opacity-90 disabled:opacity-50"
+            >
+              Set Up 2FA
+            </button>
+          ) : (
+            <div className="space-y-3">
+              <p className={`text-xs ${subText}`}>
+                Enter a current 6-digit code from your authenticator app to
+                disable 2FA or replace your authenticator (the current one
+                stays active until the new one is enabled).
               </p>
               <div className="flex gap-2">
                 <input
                   type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
                   maxLength={6}
                   value={disableCode}
                   onChange={(e) => setDisableCode(e.target.value)}
@@ -320,14 +342,23 @@ export default function SecurityVerificationPanel({ dark = true }) {
                   className={`${inputClass} flex-1`}
                 />
                 <button
-                  type="submit"
-                  disabled={busy || disableCode.trim().length !== 6}
+                  type="button"
+                  disabled={busy || !password || disableCode.trim().length !== 6}
+                  onClick={handleSetup2FA}
+                  className="px-4 py-2 rounded-lg bg-[#00B4D8] text-slate-950 font-bold text-xs hover:opacity-90 disabled:opacity-50"
+                >
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || !password || disableCode.trim().length !== 6}
+                  onClick={handleDisable2FA}
                   className="px-4 py-2 rounded-lg bg-red-500/20 text-red-300 border border-red-500/40 font-bold text-xs hover:bg-red-500/30 disabled:opacity-50"
                 >
                   Disable
                 </button>
               </div>
-            </form>
+            </div>
           )}
         </div>
       </div>

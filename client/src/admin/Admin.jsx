@@ -6,7 +6,7 @@ import SecurityVerificationPanel from '../components/SecurityVerificationPanel';
 const FUND_ASSETS = ['USDT', 'BTC', 'ETH', 'SOL'];
 const AUDIT_ACTIONS = [
   'ADMIN_FUND_USER', 'ADMIN_VIP_CHANGE', 'KYC_APPROVED', 'KYC_REJECTED',
-  'KYC_STATUS_CHANGED', 'KYC_APPLICATION_VIEWED', 'WITHDRAWAL_APPROVED', 'WITHDRAWAL_IVORYPAY_PAYOUT_INITIATED',
+  'KYC_STATUS_CHANGED', 'KYC_APPLICATION_VIEWED', 'WITHDRAWAL_APPROVED',
   'WITHDRAWAL_REJECTED', 'WITHDRAWAL_STATUS_CHANGED', 'USER_SUSPENDED',
   'USER_ACTIVATED', 'ADMIN_GRANTED', 'ADMIN_REVOKED',
 ];
@@ -286,15 +286,13 @@ const Admin = () => {
       const body = action === 'approve'
         ? { provider_txid: input.trim() }
         : action === 'reject' ? { reason: input.trim() } : {};
-      const url = action === 'pay-ivorypay'
-        ? `/api/admin/withdrawals/${withdrawal.withdrawal_uuid}/pay-ivorypay`
-        : `/api/admin/withdrawals/${withdrawal.withdrawal_uuid}/${action}`;
+      const url = `/api/admin/withdrawals/${withdrawal.withdrawal_uuid}/${action}`;
       const data = await adminFetch(
         url,
         { method: 'POST', body: JSON.stringify(body) },
       );
       setConfirm(null);
-      showToast(data.message || (action === 'pay-ivorypay' ? 'Ivorypay payout initiated.' : `Withdrawal ${action}d.`));
+      showToast(data.message || `Withdrawal ${action}d.`);
       fetchWithdrawals();
       fetchStats();
     } catch (err) {
@@ -632,7 +630,7 @@ const Admin = () => {
             <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 bg-white p-5 rounded-xl shadow-sm border border-blue-100">
               <div>
                 <h2 className="font-bold text-lg text-primary">Withdrawal Requests & Settlements</h2>
-                <p className="text-xs text-secondary">Pay pending withdrawals via Ivorypay, approve manually with a provider transaction ID, or reject and refund.</p>
+                <p className="text-xs text-secondary">Pay the withdrawal externally, then approve manually with the provider transaction ID, or reject and refund.</p>
               </div>
               <div className="flex space-x-3">
                 <select
@@ -714,13 +712,6 @@ const Admin = () => {
                           {w.status === 'pending' ? (
                             <>
                               <button
-                                onClick={() => setConfirm({ withdrawal: w, action: 'pay-ivorypay', input: '' })}
-                                disabled={actingUuid === w.withdrawal_uuid}
-                                className="px-3 py-1 bg-primary hover:bg-opacity-90 text-white rounded text-xs font-bold transition shadow-sm disabled:opacity-50"
-                              >
-                                Pay via Ivorypay
-                              </button>
-                              <button
                                 onClick={() => setConfirm({ withdrawal: w, action: 'approve', input: '' })}
                                 disabled={actingUuid === w.withdrawal_uuid}
                                 className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-xs font-bold transition shadow-sm disabled:opacity-50"
@@ -736,7 +727,7 @@ const Admin = () => {
                               </button>
                             </>
                           ) : w.status === 'processing' ? (
-                            <span className="text-xs text-amber-700 italic">Awaiting Ivorypay confirmation</span>
+                            <span className="text-xs text-amber-700 italic">Processing</span>
                           ) : (
                             <span className="text-xs text-gray-400 italic">Settled</span>
                           )}
@@ -760,7 +751,7 @@ const Admin = () => {
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl shadow-xl p-6 w-full max-w-md">
             <h3 className="text-xl font-bold mb-2">
-              {confirm.action === 'approve' ? 'Approve withdrawal?' : confirm.action === 'pay-ivorypay' ? 'Pay via Ivorypay?' : 'Reject & refund withdrawal?'}
+              {confirm.action === 'approve' ? 'Approve withdrawal?' : 'Reject & refund withdrawal?'}
             </h3>
             <p className="text-sm text-secondary mb-4">
               {parseFloat(confirm.withdrawal.amount).toFixed(4)} {confirm.withdrawal.asset} to{' '}
@@ -768,11 +759,9 @@ const Admin = () => {
               {confirm.withdrawal.email ? ` (${confirm.withdrawal.email})` : ''}.{' '}
               {confirm.action === 'reject'
                 ? 'Funds will be refunded to the user spot balance. This cannot be undone.'
-                : confirm.action === 'pay-ivorypay'
-                  ? 'Balance and fees are checked first, then the payout is sent from the Ivorypay business balance. Completion arrives by webhook.'
-                  : 'This marks the withdrawal completed. This cannot be undone.'}
+                : 'This marks the withdrawal completed. Only approve after the external payout has actually been sent. This cannot be undone.'}
             </p>
-            {confirm.action !== 'pay-ivorypay' && (<>
+            <>
             <label className="block text-sm font-medium text-gray-700 mb-1">
               {confirm.action === 'approve' ? 'Provider transaction ID (required)' : 'Rejection reason (optional)'}
             </label>
@@ -784,7 +773,7 @@ const Admin = () => {
               onChange={(e) => setConfirm({ ...confirm, input: e.target.value })}
               autoFocus
             />
-            </>)}
+            </>
             <div className="flex space-x-3 mt-6">
               <button
                 onClick={() => setConfirm(null)}
@@ -802,7 +791,7 @@ const Admin = () => {
               >
                 {actingUuid !== null
                   ? 'Working…'
-                  : confirm.action === 'approve' ? 'Approve' : confirm.action === 'pay-ivorypay' ? 'Pay via Ivorypay' : 'Reject & Refund'}
+                  : confirm.action === 'approve' ? 'Approve' : 'Reject & Refund'}
               </button>
             </div>
           </div>

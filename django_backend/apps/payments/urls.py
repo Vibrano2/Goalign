@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     AdminApproveManualDepositView,
+    AdminDepositAddressActiveView,
     AdminDepositAddressConfigView,
     AdminManualDepositListView,
     AdminRejectManualDepositView,
@@ -34,4 +35,10 @@ urlpatterns = [
          name='admin_deposit_addresses'),
     path('admin/deposit-addresses/', AdminDepositAddressConfigView.as_view(),
          name='admin_deposit_addresses_slash'),
+    path('admin/deposit-addresses/<int:config_id>/<str:action>',
+         AdminDepositAddressActiveView.as_view(),
+         name='admin_deposit_address_active'),
+    path('admin/deposit-addresses/<int:config_id>/<str:action>/',
+         AdminDepositAddressActiveView.as_view(),
+         name='admin_deposit_address_active_slash'),
 ]

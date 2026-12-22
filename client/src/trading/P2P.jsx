@@ -3,6 +3,25 @@ import { ChevronDown, Filter, BadgeCheck, X, ArrowRightLeft } from 'lucide-react
 import useAuthStore from '../store/useAuthStore';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL } from '../utils/api';
+import { getAccessToken } from '../utils/authTokens.js';
+
+const authHeaders = () => {
+  const token = getAccessToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
+
+// Map the API ad shape to the fields this page renders. No invented
+// merchant stats (orders/completion/verified) -- the API does not
+// provide them.
+const mapAd = (a) => ({
+  ...a,
+  merchant: a.merchant_name || 'Merchant',
+  price: parseFloat(a.price),
+  available: parseFloat(a.available_amount),
+  min: parseFloat(a.min_limit),
+  max: parseFloat(a.max_limit),
+  methods: a.payment_methods || [],
+});
 
 const P2P = () => {
   const { user } = useAuthStore();
@@ -45,7 +64,7 @@ const P2P = () => {
           const res = await fetch(`${API_BASE_URL}/api/p2p/ads?type=${queryType}&asset=${asset}&fiat=${fiat}`);
           if (res.ok) {
             const data = await res.json();
-            setAds(data.ads);
+            setAds((data.ads || []).map(mapAd));
           }
         } catch (err) {
           console.error("Failed to fetch P2P ads", err);
@@ -62,10 +81,18 @@ const P2P = () => {
     if (view === 'orders' && user) {
       const fetchOrders = async () => {
         try {
-          const res = await fetch(`${API_BASE_URL}/api/p2p/orders/${user.uid}`);
+          const res = await fetch(`${API_BASE_URL}/api/p2p/orders/${user.uid}`, {
+            headers: { ...authHeaders() },
+          });
           if (res.ok) {
             const data = await res.json();
-            setMyOrders(data.orders);
+            setMyOrders((data.orders || []).map((o) => ({
+              ...o,
+              cryptoAmount: o.crypto_amount,
+              fiatAmount: o.fiat_amount,
+              createdAt: o.created_at,
+              counterparty: o.role === 'buyer' ? 'Seller' : 'Buyer',
+            })));
           }
         } catch (err) {
           console.error("Failed to fetch orders", err);
@@ -88,14 +115,19 @@ const P2P = () => {
     }
 
     try {
+      // Buying: the entered amount is fiat to pay. Selling: it is
+      // the crypto amount. The API takes crypto_amount either way.
+      const cryptoAmount = side === 'buy'
+        ? (parseFloat(amount) / selectedAd.price).toFixed(8)
+        : amount;
       const res = await fetch(`${API_BASE_URL}/api/p2p/order`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           user_id: user.uid,
-          adId: selectedAd.id,
-          amount: amount,
-          method: selectedAd.methods[0] || 'Bank Transfer'
+          ad_id: selectedAd.id,
+          crypto_amount: cryptoAmount,
+          payment_method: selectedAd.methods[0] || 'Bank Transfer'
         })
       });
 
@@ -121,7 +153,7 @@ const P2P = () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/p2p/ads`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           user_id: user.uid,
           type: postType,
@@ -323,9 +355,7 @@ const P2P = () => {
                                 {ad.verified && <BadgeCheck size={14} className="text-[#2185ff]" />}
                               </div>
                               <div className="text-[10px] text-gray-500 flex items-center space-x-2 mt-0.5">
-                                <span>{ad.orders} orders</span>
-                                <span className="w-1 h-1 bg-gray-300 rounded-full"></span>
-                                <span>{ad.completion}% completion</span>
+                                <span>{ad.type === 'sell' ? 'Selling' : 'Buying'} {ad.asset}</span>
                               </div>
                             </div>
                           </div>

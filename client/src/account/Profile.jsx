@@ -7,8 +7,8 @@ import {
   Copy, Check, LogOut, ArrowRight, CheckCircle2, AlertTriangle,
   X, RefreshCw, Lock, Zap, ExternalLink, Settings, Wallet
 } from 'lucide-react';
-import { QRCodeSVG } from 'qrcode.react';
 import SecurityVerificationPanel from '../components/SecurityVerificationPanel';
+import { getAccessToken, setTokens } from '../utils/authTokens.js';
 
 export default function Profile() {
   const { user, profile, logout } = useAuthStore();
@@ -22,17 +22,13 @@ export default function Profile() {
 
   // Modals
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
-  const [is2FAModalOpen, setIs2FAModalOpen] = useState(false);
   const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
 
   // Password state
   const [passwords, setPasswords] = useState({ current: '', newPass: '', confirm: '' });
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
 
-  // 2FA state
-  const [is2FAEnabled, setIs2FAEnabled] = useState(false);
-  const [totpCode, setTotpCode] = useState('');
-  const totpSecret = 'JBSWY3DPEHPK3PXP';
+  const [changeTotpCode, setChangeTotpCode] = useState('');
 
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
@@ -86,8 +82,8 @@ export default function Profile() {
 
   const handleChangePassword = async (e) => {
     e.preventDefault();
-    if (!passwords.newPass || passwords.newPass.length < 6) {
-      showToast('New password must be at least 6 characters', 'error');
+    if (!passwords.newPass || passwords.newPass.length < 8) {
+      showToast('New password must be at least 8 characters', 'error');
       return;
     }
     if (passwords.newPass !== passwords.confirm) {
@@ -97,11 +93,29 @@ export default function Profile() {
 
     setIsUpdatingPassword(true);
     try {
-      // Simulate credential rotation / secure Firebase password update
-      await new Promise(r => setTimeout(r, 1200));
-      showToast('Password updated successfully! Please use it on your next login.');
+      const res = await fetch(`${API_BASE_URL}/api/auth/password/change`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getAccessToken()}`,
+        },
+        body: JSON.stringify({
+          current_password: passwords.current,
+          new_password: passwords.newPass,
+          totp_code: changeTotpCode.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Failed to update password', 'error');
+        return;
+      }
+      // Server revoked all refresh tokens and issued a fresh pair.
+      if (data.access && data.refresh) setTokens(data);
+      showToast('Password updated. Other sessions were signed out.');
       setIsPasswordModalOpen(false);
       setPasswords({ current: '', newPass: '', confirm: '' });
+      setChangeTotpCode('');
     } catch (err) {
       showToast(err.message || 'Failed to update password', 'error');
     } finally {
@@ -109,31 +123,12 @@ export default function Profile() {
     }
   };
 
-  const handleToggle2FA = () => {
-    if (is2FAEnabled) {
-      setIs2FAEnabled(false);
-      setIs2FAModalOpen(false);
-      showToast('Two-Factor Authentication disabled');
-      return;
-    }
-
-    if (totpCode.length !== 6) {
-      showToast('Please enter the 6-digit verification code from your Authenticator app', 'error');
-      return;
-    }
-
-    setIs2FAEnabled(true);
-    setIs2FAModalOpen(false);
-    setTotpCode('');
-    showToast('Two-Factor Authentication (TOTP) successfully enabled!');
-  };
-
   const handleLogout = async () => {
     await logout();
     navigate('/login');
   };
 
-  const isAdmin = profile?.is_admin || user?.email === 'admin@goalign.com';
+  const isAdmin = Boolean(user?.isAdmin || user?.is_admin || profile?.is_admin);
 
   return (
     <div className="min-h-screen bg-[#070B19] text-white p-4 md:p-6 pb-24 font-sans">
@@ -329,7 +324,7 @@ export default function Profile() {
               <Lock className="w-4 h-4 text-[#00B4D8]" />
               Account Security Center
             </h3>
-            <span className="text-xs text-slate-400">Institutional grade 256-bit protection</span>
+            <span className="text-xs text-slate-400">Password, email verification and 2FA</span>
           </div>
 
           <div className="divide-y divide-slate-800/80">
@@ -361,42 +356,21 @@ export default function Profile() {
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-sm text-white">Two-Factor Authentication (2FA)</span>
-                    <span className={`px-2 py-0.2 rounded text-[10px] font-black uppercase ${
-                      is2FAEnabled ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-400'
-                    }`}>
-                      {is2FAEnabled ? 'Active' : 'Disabled'}
+                    <span className="px-2 py-0.2 rounded text-[10px] font-black uppercase bg-slate-800 text-slate-400">
+                      Manage below
                     </span>
                   </div>
-                  <div className="text-xs text-slate-400 mt-0.5">Google Authenticator or YubiKey TOTP hardware protection</div>
+                  <div className="text-xs text-slate-400 mt-0.5">Authenticator app (TOTP), required at login and for withdrawals when enabled</div>
                 </div>
               </div>
               <button
-                onClick={() => setIs2FAModalOpen(true)}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition ${
-                  is2FAEnabled 
-                    ? 'bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30'
-                    : 'bg-[#00B4D8] hover:bg-[#00B4D8]/90 text-slate-950 shadow-md shadow-[#00B4D8]/10'
-                }`}
+                onClick={() => document.getElementById('security-panel')?.scrollIntoView({ behavior: 'smooth' })}
+                className="px-4 py-2 rounded-xl text-xs font-bold transition bg-[#00B4D8] hover:bg-[#00B4D8]/90 text-slate-950 shadow-md shadow-[#00B4D8]/10"
               >
-                {is2FAEnabled ? 'Manage / Disable' : 'Enable 2FA'}
+                Manage 2FA
               </button>
             </div>
 
-            {/* Anti-Phishing Code */}
-            <div className="p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 hover:bg-slate-800/20 transition">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#131E3D] border border-slate-700 flex items-center justify-center text-amber-400">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="font-bold text-sm text-white">Anti-Phishing Security Seal</div>
-                  <div className="text-xs text-slate-400 mt-0.5">Appended to all official Goalign automated notification emails</div>
-                </div>
-              </div>
-              <span className="text-xs font-mono font-bold text-slate-300 bg-[#131E3D] px-3 py-1.5 rounded-lg border border-slate-700">
-                ACTIVE-GOALIGN-2026
-              </span>
-            </div>
           </div>
         </div>
 
@@ -436,7 +410,7 @@ export default function Profile() {
               </div>
 
               <div>
-                <label className="text-xs font-bold text-slate-300 mb-1.5 block">New Password (Min. 6 characters)</label>
+                <label className="text-xs font-bold text-slate-300 mb-1.5 block">New Password (Min. 8 characters)</label>
                 <input 
                   type="password"
                   required
@@ -457,6 +431,19 @@ export default function Profile() {
                 />
               </div>
 
+              <div>
+                <label className="text-xs font-bold text-slate-300 mb-1.5 block">Authenticator Code (only if 2FA is enabled)</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={changeTotpCode}
+                  onChange={e => setChangeTotpCode(e.target.value)}
+                  className="w-full bg-[#131E3D] border border-slate-700 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
+                />
+              </div>
+
               <div className="pt-2">
                 <button
                   type="submit"
@@ -471,86 +458,8 @@ export default function Profile() {
         </div>
       )}
 
-      {/* 2FA Modal */}
-      {is2FAModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-[#0D152D] rounded-2xl border border-slate-800 max-w-md w-full p-6 shadow-2xl relative">
-            <button 
-              onClick={() => setIs2FAModalOpen(false)}
-              className="absolute top-5 right-5 text-slate-400 hover:text-white"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                <Smartphone className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="font-black text-lg text-white">Two-Factor Authentication</h3>
-                <p className="text-xs text-slate-400">Google Authenticator or Authy</p>
-              </div>
-            </div>
-
-            {is2FAEnabled ? (
-              <div className="space-y-4 text-center py-4">
-                <div className="w-16 h-16 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-8 h-8" />
-                </div>
-                <h4 className="font-bold text-white text-base">2FA is currently active</h4>
-                <p className="text-xs text-slate-400">Your account requires a 6-digit TOTP code on every withdrawal and critical action.</p>
-
-                <button
-                  onClick={handleToggle2FA}
-                  className="w-full py-3 rounded-xl bg-red-500 hover:bg-red-600 text-white font-bold text-xs transition shadow-lg shadow-red-500/20"
-                >
-                  Disable 2FA Protection
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <p className="text-xs text-slate-400">Scan this QR code in Google Authenticator or copy the secret key below:</p>
-                
-                <div className="bg-white p-4 rounded-xl w-fit mx-auto shadow-md">
-                  <QRCodeSVG value={`otpauth://totp/Goalign:${user?.email || 'User'}?secret=${totpSecret}&issuer=Goalign`} size={140} />
-                </div>
-
-                <div className="bg-[#131E3D] p-3 rounded-xl border border-slate-700 flex justify-between items-center text-xs">
-                  <span className="font-mono text-slate-300 font-bold">{totpSecret}</span>
-                  <button 
-                    onClick={() => copyToClipboard(totpSecret)}
-                    className="text-[#00B4D8] hover:underline font-bold"
-                  >
-                    Copy Key
-                  </button>
-                </div>
-
-                <div>
-                  <label className="text-xs font-bold text-slate-300 mb-1.5 block">Enter 6-Digit Authenticator Code</label>
-                  <input 
-                    type="text" 
-                    maxLength={6}
-                    placeholder="e.g. 123456"
-                    value={totpCode}
-                    onChange={e => setTotpCode(e.target.value)}
-                    className="w-full bg-[#131E3D] border border-slate-700 rounded-xl px-4 py-2.5 text-center font-mono font-bold text-lg text-white tracking-widest focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-
-                <button
-                  onClick={handleToggle2FA}
-                  className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs uppercase tracking-wider transition shadow-lg shadow-emerald-500/20"
-                >
-                  Verify & Activate 2FA
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Sign Out Confirmation Modal */}
-      <div className="max-w-4xl mx-auto mt-6">
+      <div id="security-panel" className="max-w-4xl mx-auto mt-6">
         <SecurityVerificationPanel dark />
       </div>
       {isSignOutModalOpen && (

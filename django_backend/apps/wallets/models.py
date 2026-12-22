@@ -27,14 +27,13 @@ class WithdrawalRequest(models.Model):
     user = models.ForeignKey(User, on_delete=models.RESTRICT, db_column='user_id')
     asset = models.CharField(max_length=20)
     amount = models.DecimalField(max_digits=30, decimal_places=8, validators=[MinValueValidator(Decimal('0.00000001'))])
-    # Crypto destination. Nullable: fiat/mobile-money withdrawals use
-    # the payout_* fields below instead (see sql/05-ivorypay.sql).
+    # Crypto destination. Nullable for legacy fiat/mobile-money rows
+    # (that payout rail no longer exists; new withdrawals are crypto).
     address = models.TextField(null=True, blank=True)
     network = models.CharField(max_length=50, null=True, blank=True)
-    # Payout destination for Ivorypay fiat/mobile-money withdrawals.
-    # payout_method: 'crypto' | 'bank_transfer' | 'mobile_money'.
-    # amount stays denominated in `asset` (token) units for all methods,
-    # matching Ivorypay's fiat-transfer request units.
+    # Legacy payout fields, retained for historical rows only.
+    # payout_method for new rows is always 'crypto'; bank_transfer /
+    # mobile_money requests are rejected by the API.
     payout_method = models.CharField(max_length=30, default='crypto')
     fiat_currency = models.CharField(max_length=10, null=True, blank=True)
     account_number = models.CharField(max_length=64, null=True, blank=True)

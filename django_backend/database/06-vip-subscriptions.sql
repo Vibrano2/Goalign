@@ -1,3 +1,6 @@
+-- DEPRECATED (audit M1): do NOT apply. VIP subscriptions were removed;
+-- vip_plans/vip_subscriptions are orphaned legacy tables (see
+-- 09-ivorypay-removal.sql). Kept for history only.
 -- =============================================================================
 -- GOALIGN VIP SUBSCRIPTIONS (Ivorypay recurring billing)
 -- `vip_plans` / `vip_subscriptions` are Django-managed tables: the

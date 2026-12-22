@@ -15,14 +15,18 @@ from django.db import transaction
 from django.views.decorators.http import require_POST
 
 from apps.authentication.models import GoalignAccount, GoalignProfile
-from apps.trading.models import Order, Trade, Position, KYCApplication, P2POrder
+from apps.trading.models import Order, Trade, Position, KYCApplication, P2PAd, P2POrder
 from apps.wallets.models import WithdrawalRequest, Balance
 from apps.ledger.models import LedgerTransaction, LedgerEntry
 from apps.audit.models import AuditLog
 from apps.audit.services import (
     kyc_action_name, record_admin_action, withdrawal_action_name,
 )
-from apps.ledger.services import post_ledger_transaction
+from apps.ledger.services import (
+    InsufficientFunds, consume_locked_funds, post_ledger_transaction,
+    unlock_funds,
+)
+from apps.wallets.services import complete_withdrawal, reject_withdrawal
 
 
 class GoalignSuperAdminSite(admin.AdminSite):
@@ -53,6 +57,14 @@ class GoalignSuperAdminSite(admin.AdminSite):
                 email=user.email, is_admin=True
             ).exists()
         return False
+
+    def _forbid_non_goalign_admin(self, request):
+        # Staff (is_staff) alone must not see KYC/withdrawal/P2P/
+        # compliance/analytics data (audit M7); same grant as the
+        # action APIs: ADMIN/SUPERADMIN group or account is_admin.
+        if not self._is_goalign_admin(request):
+            return HttpResponseForbidden('Goalign admin access required.')
+        return None
 
     def get_urls(self):
         urls = super().get_urls()
@@ -354,6 +366,9 @@ class GoalignSuperAdminSite(admin.AdminSite):
     # Custom Queue Views
     # --------------------------------------------------------------------------
     def kyc_queue_view(self, request):
+        denied = self._forbid_non_goalign_admin(request)
+        if denied:
+            return denied
         applications = KYCApplication.objects.select_related('user').order_by('-created_at')
         status_filter = request.GET.get('status', 'pending')
         if status_filter != 'all':
@@ -371,6 +386,9 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return render(request, 'admin/kyc_queue.html', context)
 
     def withdrawals_queue_view(self, request):
+        denied = self._forbid_non_goalign_admin(request)
+        if denied:
+            return denied
         status_filter = request.GET.get('status', 'pending')
         withdrawals = WithdrawalRequest.objects.order_by('-created_at')
         if status_filter != 'all':
@@ -388,6 +406,9 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return render(request, 'admin/withdrawals_queue.html', context)
 
     def p2p_disputes_view(self, request):
+        denied = self._forbid_non_goalign_admin(request)
+        if denied:
+            return denied
         status_filter = request.GET.get('status', 'disputed' if P2POrder.objects.filter(status='disputed').exists() else 'all')
         orders = P2POrder.objects.select_related('buyer', 'seller', 'ad').order_by('-created_at')
         if status_filter != 'all':
@@ -408,6 +429,9 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return render(request, 'admin/p2p_disputes.html', context)
 
     def compliance_reports_view(self, request):
+        denied = self._forbid_non_goalign_admin(request)
+        if denied:
+            return denied
         now = timezone.now()
         days_30 = now - timedelta(days=30)
 
@@ -597,6 +621,9 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return response
 
     def audit_investigate_view(self, request, reference_id):
+        denied = self._forbid_non_goalign_admin(request)
+        if denied:
+            return denied
         # Retrieve ledger transaction and its entries
         ledger_tx = LedgerTransaction.objects.filter(reference_id=reference_id).first()
         if not ledger_tx:
@@ -672,81 +699,38 @@ class GoalignSuperAdminSite(admin.AdminSite):
         wd_uuid = request.POST.get('withdrawal_uuid')
         action = request.POST.get('action') # 'approve' | 'reject'
         reason = request.POST.get('reason', '')
+        next_url = request.POST.get('next', '/admin/withdrawals-queue/')
 
-        wd = get_object_or_404(WithdrawalRequest, withdrawal_uuid=wd_uuid)
-
-        if wd.status != 'pending':
-            messages.error(request, f"Withdrawal {wd_uuid} is already {wd.status}.")
-            return redirect(request.POST.get('next', '/admin/withdrawals-queue/'))
-
+        # Single row-locked path shared with the React admin API
+        # (apps.wallets.services): status is re-checked under the
+        # lock, the refund ledger reference is identical, and the
+        # provider txid must be well-formed and unused (audit H7).
         if action == 'approve':
-            # A real provider txid is required (same rule as the React
-            # admin API); never fabricate one.
-            provider_tx = str(
+            provider_tx = (
                 request.POST.get('provider_txid')
-                or request.POST.get('providerTxid')
-                or ''
-            ).strip()
-            if not provider_tx:
-                messages.error(request, 'Provider transaction ID is required to approve a withdrawal.')
-                return redirect(request.POST.get('next', '/admin/withdrawals-queue/'))
-            previous_status = wd.status
-            owner = GoalignAccount.objects.filter(id=wd.user_id).first()
-            with transaction.atomic():
-                wd.status = 'completed'
-                wd.provider_txid = provider_tx
-                wd.save(update_fields=['status', 'provider_txid', 'updated_at'])
-                record_admin_action(
-                    request, withdrawal_action_name('completed'),
-                    'WithdrawalRequest', str(wd.withdrawal_uuid),
-                    target_account=owner or wd.user_id,
-                    metadata={
-                        'source': 'django_admin',
-                        'before': {'status': previous_status},
-                        'after': {'status': 'completed'},
-                        'amount': str(wd.amount),
-                        'asset': wd.asset,
-                        'network': wd.network,
-                        'provider_txid': provider_tx,
-                    },
-                )
-            messages.success(request, f"Withdrawal {wd.amount} {wd.asset} approved. TxID: {provider_tx}")
-
+                or request.POST.get('providerTxid') or '')
+            wd, err, _status = complete_withdrawal(
+                wd_uuid, provider_tx, request, source='django_admin')
+            if err:
+                messages.error(request, err)
+            else:
+                messages.success(
+                    request,
+                    f"Withdrawal {wd.amount} {wd.asset} approved. "
+                    f"TxID: {wd.provider_txid}")
         elif action == 'reject':
-            previous_status = wd.status
-            owner = GoalignAccount.objects.filter(id=wd.user_id).first()
-            with transaction.atomic():
-                wd.status = 'rejected'
-                wd.save(update_fields=['status', 'updated_at'])
-
-                # Financial refund via double-entry ledger
-                post_ledger_transaction(
-                    reference_id=f"WD_REJECT_REFUND_{wd.withdrawal_uuid}",
-                    transaction_type='WITHDRAWAL_REJECT_REFUND',
-                    description=f"Automated refund for rejected withdrawal {wd.withdrawal_uuid}. Reason: {reason}",
-                    entries=[
-                        {'user': wd.user, 'account_type': 'spot', 'asset': wd.asset, 'direction': 'credit', 'amount': wd.amount},
-                        {'user': None, 'account_type': 'system_withdrawals', 'asset': wd.asset, 'direction': 'debit', 'amount': wd.amount}
-                    ]
-                )
-
-                record_admin_action(
-                    request, withdrawal_action_name('rejected'),
-                    'WithdrawalRequest', str(wd.withdrawal_uuid),
-                    target_account=owner or wd.user_id,
-                    metadata={
-                        'source': 'django_admin',
-                        'before': {'status': previous_status},
-                        'after': {'status': 'rejected'},
-                        'amount': str(wd.amount),
-                        'asset': wd.asset,
-                        'network': wd.network,
-                        'reason': reason,
-                    },
-                )
-            messages.warning(request, f"Withdrawal {wd.amount} {wd.asset} rejected. Funds unlocked & refunded to user spot wallet.")
-
-        return redirect(request.POST.get('next', '/admin/withdrawals-queue/'))
+            wd, err, _status = reject_withdrawal(
+                wd_uuid, request, source='django_admin', reason=reason)
+            if err:
+                messages.error(request, err)
+            else:
+                messages.warning(
+                    request,
+                    f"Withdrawal {wd.amount} {wd.asset} rejected. "
+                    f"Funds refunded to user spot wallet.")
+        else:
+            messages.error(request, 'Invalid action.')
+        return redirect(next_url)
 
     def user_status_action_api(self, request):
         if not self._is_goalign_admin(request):
@@ -793,63 +777,132 @@ class GoalignSuperAdminSite(admin.AdminSite):
         order_id = request.POST.get('order_id')
         action = request.POST.get('action')  # 'release_to_buyer' | 'refund_to_seller'
         reason = request.POST.get('reason', '').strip()
+        next_url = request.POST.get('next', '/admin/p2p-disputes/')
 
-        order = get_object_or_404(P2POrder.objects.select_related('buyer', 'seller'), id=order_id)
+        if action not in ('release_to_buyer', 'refund_to_seller'):
+            messages.error(request, 'Invalid action.')
+            return redirect(next_url)
 
-        if order.status not in ['disputed', 'paid', 'pending']:
-            messages.error(request, f"Order #{order_id} is already '{order.status}'. Cannot perform arbitration.")
-            return redirect(request.POST.get('next', '/admin/p2p-disputes/'))
+        # Release/refund actually moves the escrow locked at order
+        # creation (audit M2); legacy orders without escrow are
+        # refused instead of flipping status with a false audit
+        # claim that escrow moved.
+        try:
+            with transaction.atomic():
+                # No select_related here: buyer/seller are nullable,
+                # and FOR UPDATE cannot apply to an outer join.
+                order = (
+                    P2POrder.objects.select_for_update()
+                    .filter(id=order_id).first())
+                if order is not None:
+                    order.buyer = GoalignAccount.objects.filter(
+                        id=order.buyer_id).first()
+                    order.seller = GoalignAccount.objects.filter(
+                        id=order.seller_id).first()
+                if order is None:
+                    messages.error(request, f"Order #{order_id} not found.")
+                    return redirect(next_url)
+                if order.status not in ['disputed', 'paid', 'pending']:
+                    messages.error(
+                        request,
+                        f"Order #{order_id} is already '{order.status}'. "
+                        f"Cannot perform arbitration.")
+                    return redirect(next_url)
+                if not order.escrow_locked:
+                    messages.error(
+                        request,
+                        f"Order #{order_id} has no escrow locked "
+                        f"(created before escrow existed); release/"
+                        f"refund cannot move funds for it. Resolve "
+                        f"manually and record the outcome.")
+                    return redirect(next_url)
+                if order.buyer is None or order.seller is None:
+                    messages.error(
+                        request,
+                        f"Order #{order_id} is missing a buyer or seller.")
+                    return redirect(next_url)
 
-        with transaction.atomic():
-            if action == 'release_to_buyer':
-                order.status = 'completed'
-                order.save(update_fields=['status', 'updated_at'])
-
-                record_admin_action(
-                    request, 'P2P_DISPUTE_RELEASED_TO_BUYER', 'P2POrder',
-                    str(order.id),
-                    target_account=order.buyer,
-                    metadata={
-                        'source': 'django_admin',
-                        'action': 'release_to_buyer',
-                        'order_id': order.id,
-                        'asset': order.asset,
-                        'crypto_amount': str(order.crypto_amount),
-                        'buyer_id': order.buyer.id if order.buyer else None,
-                        'buyer_email': order.buyer.email if order.buyer else None,
-                        'seller_id': order.seller.id if order.seller else None,
-                        'seller_email': order.seller.email if order.seller else None,
-                        'reason': reason or 'Admin arbitration release to buyer'
-                    }
-                )
-                messages.success(request, f"Dispute resolved: Order #{order.id} escrow released to Buyer ({order.buyer.email if order.buyer else 'Buyer'}). Reason: {reason or 'Arbitration complete'}")
-
-            elif action == 'refund_to_seller':
-                order.status = 'canceled'
-                order.save(update_fields=['status', 'updated_at'])
-
-                record_admin_action(
-                    request, 'P2P_DISPUTE_REFUNDED_TO_SELLER', 'P2POrder',
-                    str(order.id),
-                    target_account=order.seller,
-                    metadata={
-                        'source': 'django_admin',
-                        'action': 'refund_to_seller',
-                        'order_id': order.id,
-                        'asset': order.asset,
-                        'crypto_amount': str(order.crypto_amount),
-                        'buyer_id': order.buyer.id if order.buyer else None,
-                        'buyer_email': order.buyer.email if order.buyer else None,
-                        'seller_id': order.seller.id if order.seller else None,
-                        'seller_email': order.seller.email if order.seller else None,
-                        'reason': reason or 'Admin arbitration refund to seller'
-                    }
-                )
-                messages.warning(request, f"Dispute resolved: Order #{order.id} escrow refunded to Seller ({order.seller.email if order.seller else 'Seller'}). Reason: {reason or 'Arbitration refund'}")
-
-        return redirect(request.POST.get('next', '/admin/p2p-disputes/'))
+                if action == 'release_to_buyer':
+                    consume_locked_funds(
+                        order.seller, order.asset, order.crypto_amount,
+                        account_type='spot')
+                    post_ledger_transaction(
+                        reference_id=f'P2P_RELEASE_{order.id}',
+                        transaction_type='P2P_ESCROW_RELEASE',
+                        description=f'P2P escrow released to buyer for order #{order.id}',
+                        entries=[
+                            {'user': order.buyer, 'account_type': 'spot', 'asset': order.asset, 'direction': 'credit', 'amount': order.crypto_amount},
+                            {'user': None, 'account_type': 'system_p2p_escrow', 'asset': order.asset, 'direction': 'debit', 'amount': order.crypto_amount},
+                        ],
+                    )
+                    order.status = 'completed'
+                    order.escrow_locked = False
+                    order.save(update_fields=['status', 'escrow_locked', 'updated_at'])
+                    record_admin_action(
+                        request, 'P2P_DISPUTE_RELEASED_TO_BUYER', 'P2POrder',
+                        str(order.id),
+                        target_account=order.buyer,
+                        metadata={
+                            'source': 'django_admin',
+                            'action': 'release_to_buyer',
+                            'order_id': order.id,
+                            'asset': order.asset,
+                            'crypto_amount': str(order.crypto_amount),
+                            'buyer_id': order.buyer.id,
+                            'seller_id': order.seller.id,
+                            'reason': reason or 'Admin arbitration release to buyer',
+                        },
+                    )
+                    messages.success(
+                        request,
+                        f"Dispute resolved: Order #{order.id} escrow "
+                        f"released to Buyer ({order.buyer.email}). "
+                        f"Reason: {reason or 'Arbitration complete'}")
+                else:
+                    unlock_funds(
+                        order.seller, order.asset, order.crypto_amount,
+                        account_type='spot')
+                    if order.ad_id:
+                        ad = (
+                            P2PAd.objects.select_for_update()
+                            .filter(id=order.ad_id).first())
+                        if ad is not None and ad.status == 'active':
+                            ad.available_amount += order.crypto_amount
+                            ad.save(update_fields=['available_amount', 'updated_at'])
+                    order.status = 'canceled'
+                    order.escrow_locked = False
+                    order.save(update_fields=['status', 'escrow_locked', 'updated_at'])
+                    record_admin_action(
+                        request, 'P2P_DISPUTE_REFUNDED_TO_SELLER', 'P2POrder',
+                        str(order.id),
+                        target_account=order.seller,
+                        metadata={
+                            'source': 'django_admin',
+                            'action': 'refund_to_seller',
+                            'order_id': order.id,
+                            'asset': order.asset,
+                            'crypto_amount': str(order.crypto_amount),
+                            'buyer_id': order.buyer.id,
+                            'seller_id': order.seller.id,
+                            'reason': reason or 'Admin arbitration refund to seller',
+                        },
+                    )
+                    messages.warning(
+                        request,
+                        f"Dispute resolved: Order #{order.id} escrow "
+                        f"refunded to Seller ({order.seller.email}). "
+                        f"Reason: {reason or 'Arbitration refund'}")
+        except InsufficientFunds:
+            messages.error(
+                request,
+                f"Order #{order_id} escrow balance is inconsistent; "
+                f"no funds were moved.")
+        return redirect(next_url)
 
     def heartbeat_api(self, request):
+        denied = self._forbid_non_goalign_admin(request)
+        if denied:
+            return denied
         metrics = self.get_dashboard_metrics()
         
         recent_wds = list(WithdrawalRequest.objects.filter(status='pending').order_by('-created_at').values('withdrawal_uuid', 'amount', 'asset', 'created_at')[:3])
@@ -877,6 +930,9 @@ class GoalignSuperAdminSite(admin.AdminSite):
         })
 
     def analytics_data_api(self, request):
+        denied = self._forbid_non_goalign_admin(request)
+        if denied:
+            return denied
         range_key = request.GET.get('range', '7d')
         charts_data = self.get_analytics_charts_data(range_key=range_key)
         return JsonResponse({

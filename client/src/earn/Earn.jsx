@@ -97,7 +97,8 @@ export default function Earn() {
           user_id: user.uid,
           asset: selectedProduct.asset,
           amount: stakeAmount,
-          apy: (effectiveApy / 100).toFixed(4)
+          // APY is set server-side from the plan; send only the term.
+          duration_days: selectedDuration.days
         })
       });
 

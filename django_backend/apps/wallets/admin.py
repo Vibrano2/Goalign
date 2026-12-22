@@ -2,10 +2,7 @@ from django.contrib import admin
 from django.utils.html import format_html
 from django.urls import reverse
 from .models import Balance, WithdrawalRequest
-from django.db import transaction
 from apps.audit.export import export_as_csv_action
-from apps.audit.services import record_admin_action, withdrawal_action_name
-from apps.authentication.models import GoalignAccount
 
 @admin.register(Balance)
 class BalanceAdmin(admin.ModelAdmin):
@@ -60,7 +57,11 @@ class WithdrawalRequestAdmin(admin.ModelAdmin):
     list_display = ('uuid_short', 'user_cell', 'asset_badge', 'amount_formatted', 'status_badge', 'review_action', 'created_at')
     list_filter = ('status', 'asset', 'network', 'created_at')
     search_fields = ('withdrawal_uuid', 'user__username', 'user__email', 'address', 'provider_txid')
-    readonly_fields = ('withdrawal_uuid', 'user', 'asset', 'amount', 'network', 'address', 'provider_txid', 'created_at', 'updated_at')
+    # Status and payout fields are read-only here: completion/refund
+    # must go through the withdrawals queue, which row-locks and
+    # posts the refund ledger entry (audit H7). Editing status in
+    # this generic form would strand or reopen funds.
+    readonly_fields = ('withdrawal_uuid', 'user', 'asset', 'amount', 'network', 'address', 'payout_method', 'fiat_currency', 'account_number', 'bank_code', 'account_name', 'status', 'provider_txid', 'idempotency_key', 'created_at', 'updated_at')
     actions = [export_as_csv_action("Export Selected Withdrawals to CSV", filename_prefix="goalign_withdrawals")]
 
     def uuid_short(self, obj):
@@ -103,25 +104,23 @@ class WithdrawalRequestAdmin(admin.ModelAdmin):
     def has_add_permission(self, request):
         return False
 
+    def has_delete_permission(self, request, obj=None):
+        return False
+
     def save_model(self, request, obj, form, change):
-        old = None
+        # Defence in depth behind the read-only fields: never let
+        # this form change status/txid/amount/destination. Those
+        # transitions belong to apps.wallets.services via the queue.
         if change:
             old = WithdrawalRequest.objects.filter(id=obj.id).first()
-        with transaction.atomic():
-            super().save_model(request, obj, form, change)
-            if old is not None and old.status != obj.status:
-                owner = GoalignAccount.objects.filter(id=obj.user_id).first()
-                record_admin_action(
-                    request, withdrawal_action_name(obj.status),
-                    'WithdrawalRequest', str(obj.withdrawal_uuid),
-                    target_account=owner or obj.user_id,
-                    metadata={
-                        'source': 'django_admin_change_form',
-                        'before': {'status': old.status},
-                        'after': {'status': obj.status},
-                        'amount': str(obj.amount),
-                        'asset': obj.asset,
-                        'network': obj.network,
-                        'provider_txid': obj.provider_txid or '',
-                    },
-                )
+            if old is not None and (
+                    old.status != obj.status
+                    or (old.provider_txid or '') != (obj.provider_txid or '')
+                    or old.amount != obj.amount
+                    or old.asset != obj.asset
+                    or (old.address or '') != (obj.address or '')
+                    or (old.network or '') != (obj.network or '')):
+                raise PermissionError(
+                    'Withdrawal status, amount and destination cannot '
+                    'be edited here. Use the withdrawals queue.')
+        super().save_model(request, obj, form, change)

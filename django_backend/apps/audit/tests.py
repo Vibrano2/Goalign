@@ -152,13 +152,13 @@ class AdminAuditLogApiTests(TestCase):
         wd = self._withdrawal('audit-wd-approve')
         response = self.client.post(
             f'/api/admin/withdrawals/{wd.withdrawal_uuid}/approve',
-            {'provider_txid': '0xreal-txid'}, format='json',
+            {'provider_txid': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'}, format='json',
         )
         self.assertEqual(response.status_code, 200, response.data)
         entry = self.only_entry('WITHDRAWAL_APPROVED')
         self.assert_actor_target(entry)
         self.assertEqual(entry.target_identifier, str(wd.withdrawal_uuid))
-        self.assertEqual(entry.metadata['provider_txid'], '0xreal-txid')
+        self.assertEqual(entry.metadata['provider_txid'], 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
         self.assertEqual(entry.metadata['amount'], '50.00000000')
         self.assertEqual(entry.metadata['asset'], 'USDT')
         self.assertEqual(entry.metadata['before'], {'status': 'pending'})
@@ -328,12 +328,12 @@ class DjangoAdminAuditTests(TestCase):
 
         self.client.post('/admin/api/withdrawal-action/', {
             'withdrawal_uuid': str(wd.withdrawal_uuid), 'action': 'approve',
-            'provider_txid': '0xdjango-txid',
+            'provider_txid': 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
         })
         wd.refresh_from_db()
         self.assertEqual(wd.status, 'completed')
-        self.assertEqual(wd.provider_txid, '0xdjango-txid')
+        self.assertEqual(wd.provider_txid, 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc')
         entry = AuditLog.objects.get(action='WITHDRAWAL_APPROVED')
         self.assertEqual(entry.actor, self.staff)
         self.assertEqual(entry.target_account_id, self.target.id)
-        self.assertEqual(entry.metadata['provider_txid'], '0xdjango-txid')
+        self.assertEqual(entry.metadata['provider_txid'], 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc')

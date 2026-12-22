@@ -8,6 +8,7 @@ from .views import (
     SyncUserView,
 )
 from .verification_views import (
+    ChangePasswordView,
     ForgotPasswordView,
     ResetPasswordView,
     SecurityStatusView,
@@ -47,4 +48,6 @@ urlpatterns = [
     path('password/forgot/', ForgotPasswordView.as_view(), name='auth_password_forgot_slash'),
     path('password/reset', ResetPasswordView.as_view(), name='auth_password_reset'),
     path('password/reset/', ResetPasswordView.as_view(), name='auth_password_reset_slash'),
+    path('password/change', ChangePasswordView.as_view(), name='auth_password_change'),
+    path('password/change/', ChangePasswordView.as_view(), name='auth_password_change_slash'),
 ]

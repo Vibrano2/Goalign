@@ -31,7 +31,9 @@ export default function AdminManualDepositsPanel() {
   const [addrAsset, setAddrAsset] = useState('USDT');
   const [addrNetwork, setAddrNetwork] = useState('TRC20');
   const [addrValue, setAddrValue] = useState('');
+  const [addrConfirm, setAddrConfirm] = useState('');
   const [addrNote, setAddrNote] = useState('');
+  const [totpCode, setTotpCode] = useState('');
 
   const loadAddresses = async () => {
     const token = getAccessToken();
@@ -63,7 +65,9 @@ export default function AdminManualDepositsPanel() {
         asset: addrAsset,
         network: addrNetwork,
         address: addrValue.trim(),
+        confirm_address: addrConfirm.trim(),
         note: addrNote.trim(),
+        totp_code: totpCode.trim() || undefined,
       }),
     });
     const data = await res.json();
@@ -72,7 +76,33 @@ export default function AdminManualDepositsPanel() {
     } else {
       setFeedback(`Saved ${addrAsset} (${addrNetwork}) address.`);
       setAddrValue('');
+      setAddrConfirm('');
       setAddrNote('');
+      loadAddresses();
+    }
+  };
+
+  const handleToggleAddress = async (addr) => {
+    const action = addr.is_active ? 'deactivate' : 'reactivate';
+    if (!window.confirm(`${action === 'deactivate' ? 'Deactivate' : 'Reactivate'} ${addr.asset} (${addr.network}) deposit address?`)) return;
+    setFeedback('');
+    const token = getAccessToken();
+    const res = await fetch(
+      `${API_BASE_URL}/api/admin/deposit-addresses/${addr.id}/${action}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ totp_code: totpCode.trim() || undefined }),
+      }
+    );
+    const data = await res.json();
+    if (!res.ok) {
+      setFeedback(data.error || `Failed to ${action} address.`);
+    } else {
+      setFeedback(data.message || `Address ${action}d.`);
       loadAddresses();
     }
   };
@@ -101,7 +131,18 @@ export default function AdminManualDepositsPanel() {
     loadAddresses();
   }, [user?.uid, statusFilter]);
 
-  const handleAction = async (id, action) => {
+  const handleAction = async (deposit, action) => {
+    const id = deposit.id;
+    let verifiedAmount;
+    if (action === 'approve') {
+      // The claimed amount is never credited as-is: the admin enters
+      // the amount confirmed on-chain (explorer link in the table).
+      verifiedAmount = window.prompt(
+        `Verified amount received at the deposit address (${deposit.asset}), confirmed on-chain. Claimed: ${deposit.amount}. Cannot exceed claimed.`,
+        deposit.amount
+      );
+      if (verifiedAmount === null || !verifiedAmount.trim()) return;
+    }
     const note = window.prompt(
       action === 'approve'
         ? 'Optional approval note:'
@@ -119,7 +160,7 @@ export default function AdminManualDepositsPanel() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${getAccessToken()}`,
           },
-          body: JSON.stringify({ admin_note: note }),
+          body: JSON.stringify({ admin_note: note, verified_amount: verifiedAmount?.trim(), totp_code: totpCode.trim() || undefined }),
         }
       );
       const data = await res.json();
@@ -183,11 +224,34 @@ export default function AdminManualDepositsPanel() {
             <option key={n} value={n}>{n}</option>
           ))}
         </select>
-        <input value={addrValue} onChange={(e) => setAddrValue(e.target.value)} placeholder="Wallet address or bank info" className="bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2 text-white" />
+        <input value={addrValue} onChange={(e) => setAddrValue(e.target.value)} placeholder="Wallet address" className="bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2 text-white" />
+        <input value={addrConfirm} onChange={(e) => setAddrConfirm(e.target.value)} placeholder="Re-enter address to confirm" className="bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2 text-white" />
+        <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="Authenticator code (if 2FA enabled)" maxLength={6} inputMode="numeric" autoComplete="one-time-code" className="bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2 text-white font-mono" />
         <button type="submit" className="bg-[#00B4D8] text-slate-950 font-bold rounded-lg px-4 py-2 hover:opacity-90">
           Save Address ({addresses.length})
         </button>
       </form>
+
+      {addresses.length > 0 && (
+        <div className="mb-6 space-y-1 text-xs">
+          {addresses.map((a) => (
+            <div key={a.id} className="flex flex-wrap items-center gap-2 bg-[#131E3D] border border-slate-700/60 rounded-lg px-3 py-2">
+              <span className="font-mono font-bold">{a.asset} / {a.network}</span>
+              <span className="font-mono text-slate-300 break-all flex-1">{a.address}</span>
+              <span className={a.is_active ? 'text-emerald-300 font-bold' : 'text-red-300 font-bold'}>
+                {a.is_active ? 'ACTIVE' : 'INACTIVE'}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleToggleAddress(a)}
+                className="px-2 py-1 rounded bg-slate-700 text-white font-semibold hover:bg-slate-600"
+              >
+                {a.is_active ? 'Deactivate' : 'Reactivate'}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {feedback && (
         <div className="mb-3 text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
@@ -202,7 +266,7 @@ export default function AdminManualDepositsPanel() {
               <th className="py-2 pr-3">User</th>
               <th className="py-2 pr-3">Asset / Net</th>
               <th className="py-2 pr-3">Amount</th>
-              <th className="py-2 pr-3">Tx / Reference</th>
+              <th className="py-2 pr-3">Tx / Reference / Proof</th>
               <th className="py-2 pr-3">Status</th>
               <th className="py-2 text-right">Action</th>
             </tr>
@@ -226,9 +290,25 @@ export default function AdminManualDepositsPanel() {
                   <td className="py-3 pr-3 font-mono">
                     {d.asset} / {d.network}
                   </td>
-                  <td className="py-3 pr-3 font-mono font-bold">{d.amount}</td>
-                  <td className="py-3 pr-3 font-mono text-slate-300 max-w-[180px] truncate" title={d.tx_reference}>
-                    {d.tx_reference}
+                  <td className="py-3 pr-3 font-mono font-bold">
+                    {d.amount}
+                    {d.verified_amount && (
+                      <div className="text-emerald-300 font-normal">verified: {d.verified_amount}</div>
+                    )}
+                  </td>
+                  <td className="py-3 pr-3 text-slate-300 max-w-[320px]">
+                    <div className="font-mono break-all">{d.tx_reference}</div>
+                    {d.explorer_url && (
+                      <a href={d.explorer_url} target="_blank" rel="noreferrer" className="text-[#00B4D8] underline">
+                        View on explorer
+                      </a>
+                    )}
+                    {d.destination_address && (
+                      <div className="font-mono text-slate-400 break-all">to: {d.destination_address}</div>
+                    )}
+                    {d.proof_note && (
+                      <div className="text-slate-400 whitespace-pre-wrap">Note: {d.proof_note}</div>
+                    )}
                   </td>
                   <td className="py-3 pr-3 uppercase font-bold">{d.status}</td>
                   <td className="py-3 text-right space-x-2 whitespace-nowrap">
@@ -236,14 +316,14 @@ export default function AdminManualDepositsPanel() {
                       <>
                         <button
                           disabled={actingId === d.id}
-                          onClick={() => handleAction(d.id, 'approve')}
+                          onClick={() => handleAction(d, 'approve')}
                           className="px-3 py-1 rounded bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 disabled:opacity-50"
                         >
                           Approve
                         </button>
                         <button
                           disabled={actingId === d.id}
-                          onClick={() => handleAction(d.id, 'reject')}
+                          onClick={() => handleAction(d, 'reject')}
                           className="px-3 py-1 rounded bg-red-500/20 text-red-300 border border-red-500/40 font-bold hover:bg-red-500/30 disabled:opacity-50"
                         >
                           Reject

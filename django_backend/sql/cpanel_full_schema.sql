@@ -1,3 +1,18 @@
+-- cpanel_full_schema.sql -- GENERATED bundle, do not hand-edit.
+-- Regenerate by concatenating (in order): schema.sql,
+-- 01-ledger-system.sql, 02-phase1-1-hardening.sql,
+-- 03-jwt-auth-legacy-uid.sql, 07-auth-otp-2fa-hardening.sql,
+-- 08-money-flow-hardening.sql, 09-ivorypay-removal.sql.
+--
+-- FRESH INSTALL ORDER (audit H9): run `python manage.py migrate`
+-- FIRST (creates Django-managed tables: auth, profile,
+-- account_security, audit_logs, manual_deposits,
+-- deposit_address_configs, idempotency_keys, token blacklist), THEN
+-- apply this file (creates/catches up the unmanaged tables:
+-- users, balances, orders, trades, positions, stakes, p2p_*,
+-- options_positions, copy_allocations, kyc_applications,
+-- ledger_*, withdrawal_requests). Do NOT apply 04/05/06 (managed /
+-- deprecated). All statements are idempotent.
 
 -- ==========================================
 -- sql/schema.sql
@@ -6,7 +21,7 @@
 
 CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY,
-    firebase_uid VARCHAR(255) UNIQUE,
+    legacy_uid VARCHAR(255) UNIQUE,
     email VARCHAR(255) UNIQUE NOT NULL,
     password_hash VARCHAR(255),
     display_name VARCHAR(255),
@@ -41,6 +56,7 @@ CREATE TABLE IF NOT EXISTS orders (
     amount DECIMAL(30, 8) NOT NULL,
     filled DECIMAL(30, 8) DEFAULT 0.00000000,
     status VARCHAR(20) DEFAULT 'open', -- 'open', 'closed', 'canceled'
+    client_order_id VARCHAR(255), -- idempotency key (Order.client_order_id)
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -59,10 +75,11 @@ CREATE TABLE IF NOT EXISTS trades (
 );
 
 -- Indexes for fast querying
-CREATE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid);
+CREATE INDEX IF NOT EXISTS idx_users_legacy_uid ON users(legacy_uid);
 CREATE INDEX IF NOT EXISTS idx_balances_user_id ON balances(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_client_order_id ON orders(user_id, client_order_id);
 
 CREATE TABLE IF NOT EXISTS positions (
     id SERIAL PRIMARY KEY,
@@ -89,6 +106,9 @@ CREATE TABLE IF NOT EXISTS stakes (
     amount DECIMAL(30, 8) NOT NULL,
     apy DECIMAL(10, 4) NOT NULL,
     status VARCHAR(20) DEFAULT 'active', -- 'active', 'redeemed'
+    product_type VARCHAR(30) NOT NULL DEFAULT '', -- 'earn' | 'invest_pledge' | 'invest_quantify' ('' = legacy)
+    plan_id INT,
+    maturity_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     redeemed_at TIMESTAMP WITH TIME ZONE
 );
@@ -125,6 +145,7 @@ CREATE TABLE IF NOT EXISTS p2p_orders (
     price DECIMAL(30, 8) NOT NULL,
     status VARCHAR(20) DEFAULT 'pending', -- 'pending', 'paid', 'completed', 'cancelled'
     payment_method VARCHAR(50) NOT NULL,
+    escrow_locked BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -174,7 +195,6 @@ CREATE TABLE IF NOT EXISTS kyc_applications (
     id_document_base64 TEXT NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
-
 
 -- ==========================================
 -- sql/01-ledger-system.sql
@@ -279,7 +299,6 @@ END $$;
 -- Apply with: psql -U <user> -d <db> -f server/migrations/01-ledger-system.sql
 -- =============================================================================
 
-
 -- ==========================================
 -- sql/02-phase1-1-hardening.sql
 -- ==========================================
@@ -295,18 +314,36 @@ END $$;
 --    Status lifecycle: pending -> processing -> completed | rejected
 --    "completed" only settable by a real provider callback (Phase 2).
 -- ─────────────────────────────────────────────────────────────────────────────
+-- 1.5. ORDERS TABLE UPDATES
+--    Add client_order_id for idempotency and settlement reference.
+-- ─────────────────────────────────────────────────────────────────────────────
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='orders' AND column_name='client_order_id') THEN
+    ALTER TABLE orders ADD COLUMN client_order_id VARCHAR(255);
+    ALTER TABLE orders ADD CONSTRAINT unique_client_order_id UNIQUE (user_id, client_order_id);
+  END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS withdrawal_requests (
     id SERIAL PRIMARY KEY,
     withdrawal_uuid UUID UNIQUE NOT NULL DEFAULT gen_random_uuid(),
     user_id INT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     asset VARCHAR(20) NOT NULL,
     amount DECIMAL(30, 8) NOT NULL CHECK (amount > 0),
-    address TEXT NOT NULL,
-    network VARCHAR(50) NOT NULL,
+    address TEXT, -- nullable: legacy fiat rows have no crypto address
+    network VARCHAR(50),
     status VARCHAR(20) NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'processing', 'completed', 'rejected')),
+        CHECK (status IN ('pending', 'processing', 'completed', 'rejected', 'failed')),
     -- "completed" requires provider_txid to be set — enforced by the trigger below.
     provider_txid TEXT,                     -- Set only by real provider callback (Phase 2)
+    -- Legacy payout fields (historical rows only; new withdrawals are
+    -- crypto-only and fiat/mobile-money requests are rejected).
+    payout_method VARCHAR(30) NOT NULL DEFAULT 'crypto',
+    fiat_currency VARCHAR(10),
+    account_number VARCHAR(64),
+    bank_code VARCHAR(32),
+    account_name VARCHAR(255),
     idempotency_key VARCHAR(255) NOT NULL,  -- Client-supplied, unique per user
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -454,3 +491,229 @@ END $$;
 -- This migration is safe to apply after 01-ledger-system.sql.
 -- =============================================================================
 
+-- ==========================================
+-- sql/03-jwt-auth-legacy-uid.sql
+-- ==========================================
+-- JWT auth migration for existing databases.
+--
+-- The external-provider UID column on `users` is renamed to legacy_uid
+-- (kept, nullable, for legacy rows; new JWT accounts leave it NULL).
+-- Run AFTER Django migration authentication.0003, which backfills
+-- profile->account links from the old column. Idempotent: safe to run
+-- on fresh installs (schema.sql already creates legacy_uid) and safe
+-- to re-run.
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'users' AND column_name = 'firebase_uid'
+    ) THEN
+        ALTER TABLE users RENAME COLUMN firebase_uid TO legacy_uid;
+    END IF;
+END $$;
+
+ALTER INDEX IF EXISTS idx_users_firebase_uid RENAME TO idx_users_legacy_uid;
+CREATE INDEX IF NOT EXISTS idx_users_legacy_uid ON users(legacy_uid);
+
+-- ==========================================
+-- sql/07-auth-otp-2fa-hardening.sql
+-- ==========================================
+-- 07-auth-otp-2fa-hardening.sql
+-- Audit v2 C1/H1/H2/H3/M5/M6: purpose-separated hashed OTPs with
+-- per-account attempt limits + resend cooldown, pending TOTP secret
+-- for setup/re-setup, per-account TOTP failure lockout.
+-- Mirrors authentication migration 0005. Idempotent; safe to re-run.
+-- Apply AFTER 06 (and after `migrate` has created account_security,
+-- or standalone: the CREATE below covers fresh installs).
+
+CREATE TABLE IF NOT EXISTS account_security (
+    id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    account_id integer NOT NULL UNIQUE,
+    email_verified boolean NOT NULL DEFAULT false,
+    email_verified_at timestamptz NULL,
+    totp_secret varchar(64) NOT NULL DEFAULT '',
+    totp_enabled boolean NOT NULL DEFAULT false,
+    totp_enabled_at timestamptz NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE account_security
+    ADD COLUMN IF NOT EXISTS email_verify_otp_hash varchar(64) NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS email_verify_otp_expires_at timestamptz NULL,
+    ADD COLUMN IF NOT EXISTS email_verify_otp_attempts smallint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS email_verify_otp_last_sent_at timestamptz NULL,
+    ADD COLUMN IF NOT EXISTS password_reset_otp_hash varchar(64) NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS password_reset_otp_expires_at timestamptz NULL,
+    ADD COLUMN IF NOT EXISTS password_reset_otp_attempts smallint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS password_reset_otp_last_sent_at timestamptz NULL,
+    ADD COLUMN IF NOT EXISTS totp_pending_secret varchar(64) NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS totp_failed_attempts smallint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS totp_locked_until timestamptz NULL;
+
+-- A secret that was set up but never enabled becomes the pending
+-- secret; it must not be treated as the active authenticator.
+UPDATE account_security
+   SET totp_pending_secret = totp_secret, totp_secret = ''
+ WHERE totp_enabled = false AND totp_secret <> '' AND totp_pending_secret = '';
+
+-- Drop the old plaintext, purpose-shared OTP columns. Any live codes
+-- issued under the old scheme are invalidated.
+ALTER TABLE account_security
+    DROP COLUMN IF EXISTS email_otp_code,
+    DROP COLUMN IF EXISTS email_otp_expires_at;
+
+-- ==========================================
+-- sql/08-money-flow-hardening.sql
+-- ==========================================
+-- 08-money-flow-hardening.sql
+-- Audit v2 C2/C3/H4/H5/H6/H7/M2/M3/M4 schema support. Idempotent;
+-- safe to re-run. Apply AFTER 07. Mirrors payments migration 0005
+-- plus columns on the unmanaged stakes/p2p_orders tables (which
+-- Django migrations cannot alter) and the withdrawal txid index.
+--
+-- Manual deposits: no on-chain verification exists; the controls are
+-- tx_reference_normalized uniqueness (one transfer claimed at most
+-- once, any account) + admin-entered verified_amount. Existing
+-- duplicate references: earliest claim keeps the normalized value,
+-- later duplicates stay NULL (visible for review, and no new claim
+-- of that reference can be submitted).
+
+CREATE TABLE IF NOT EXISTS manual_deposits (
+    id uuid PRIMARY KEY,
+    account_id integer NOT NULL,
+    asset varchar(20) NOT NULL DEFAULT 'USDT',
+    network varchar(50) NOT NULL DEFAULT 'TRC20',
+    amount numeric(30, 8) NOT NULL,
+    verified_amount numeric(30, 8) NULL,
+    tx_reference varchar(255) NOT NULL,
+    tx_reference_normalized varchar(255) NULL,
+    destination_address varchar(255) NOT NULL DEFAULT '',
+    proof_note text NOT NULL DEFAULT '',
+    status varchar(20) NOT NULL DEFAULT 'pending',
+    admin_note text NOT NULL DEFAULT '',
+    reviewed_by varchar(255) NOT NULL DEFAULT '',
+    reviewed_at timestamptz NULL,
+    credited boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE manual_deposits
+    ADD COLUMN IF NOT EXISTS verified_amount numeric(30, 8) NULL,
+    ADD COLUMN IF NOT EXISTS tx_reference_normalized varchar(255) NULL,
+    ADD COLUMN IF NOT EXISTS destination_address varchar(255) NOT NULL DEFAULT '';
+
+-- Backfill normalized references (hex hashes: lowercase, strip 0x;
+-- anything else verbatim minus whitespace), earliest claim wins.
+WITH normalized AS (
+    SELECT id,
+           CASE
+               WHEN tx_reference ~* '^(0x)?[0-9a-f]{64}$'
+                   THEN lower(regexp_replace(tx_reference, '^0x', '', 'i'))
+               ELSE regexp_replace(tx_reference, '\s+', '', 'g')
+           END AS norm,
+           ROW_NUMBER() OVER (
+               PARTITION BY CASE
+                   WHEN tx_reference ~* '^(0x)?[0-9a-f]{64}$'
+                       THEN lower(regexp_replace(tx_reference, '^0x', '', 'i'))
+                   ELSE regexp_replace(tx_reference, '\s+', '', 'g')
+               END
+               ORDER BY created_at, id
+           ) AS rn
+    FROM manual_deposits
+    WHERE tx_reference_normalized IS NULL
+)
+UPDATE manual_deposits d
+SET tx_reference_normalized = n.norm
+FROM normalized n
+WHERE d.id = n.id AND n.rn = 1 AND n.norm <> '';
+
+CREATE UNIQUE INDEX IF NOT EXISTS manual_deposits_tx_ref_norm_uniq
+    ON manual_deposits (tx_reference_normalized)
+    WHERE tx_reference_normalized IS NOT NULL
+      AND tx_reference_normalized <> '';
+
+-- Stakes: product separation + maturity (audit C3). Legacy rows keep
+-- product_type '' and redeem through the earn path only, APY capped.
+ALTER TABLE stakes
+    ADD COLUMN IF NOT EXISTS product_type varchar(30) NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS plan_id integer NULL,
+    ADD COLUMN IF NOT EXISTS maturity_at timestamptz NULL;
+
+-- P2P escrow flag (audit M2). Legacy orders stay false: admin
+-- release/refund refuses to pretend escrow moved for them.
+ALTER TABLE p2p_orders
+    ADD COLUMN IF NOT EXISTS escrow_locked boolean NOT NULL DEFAULT false;
+
+-- Withdrawal provider txid cannot be reused across withdrawals
+-- (audit H7). Partial + case-insensitive; the service layer also
+-- normalizes 0x-prefix variants before checking.
+CREATE UNIQUE INDEX IF NOT EXISTS withdrawal_requests_provider_txid_uniq
+    ON withdrawal_requests (lower(provider_txid))
+    WHERE provider_txid IS NOT NULL AND provider_txid <> '';
+
+-- ==========================================
+-- sql/09-ivorypay-removal.sql
+-- ==========================================
+-- 09-ivorypay-removal.sql
+-- Audit v2 M1/H9: complete the payment-provider removal and catch up
+-- unmanaged-table columns the models select. Idempotent; safe to
+-- re-run. Apply AFTER `manage.py migrate` and after 08.
+--
+-- Decision: provider/VIP-subscription TABLES are retained, orphaned,
+-- not dropped. They may hold historical payment records; destroying
+-- them in a deploy migration would be irreversible. Django state no
+-- longer knows the models (payments migration 0006, state-only).
+-- After exporting/backing up anything you need for accounting, an
+-- operator may drop them manually with the commented block at the end.
+
+-- Orders idempotency column (Order.client_order_id).
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS client_order_id VARCHAR(255);
+CREATE INDEX IF NOT EXISTS idx_orders_client_order_id
+    ON orders(user_id, client_order_id);
+
+-- Users web3 columns (GoalignAccount) for very old installs.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS web3_eth_address VARCHAR(255);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS web3_sol_address VARCHAR(255);
+
+-- Withdrawal payout columns + nullable crypto destination (formerly
+-- sql/05, now part of 02 for fresh installs; ensured here for
+-- existing databases that never applied 05).
+ALTER TABLE withdrawal_requests
+    ADD COLUMN IF NOT EXISTS payout_method VARCHAR(30) NOT NULL DEFAULT 'crypto',
+    ADD COLUMN IF NOT EXISTS fiat_currency VARCHAR(10),
+    ADD COLUMN IF NOT EXISTS account_number VARCHAR(64),
+    ADD COLUMN IF NOT EXISTS bank_code VARCHAR(32),
+    ADD COLUMN IF NOT EXISTS account_name VARCHAR(255);
+ALTER TABLE withdrawal_requests ALTER COLUMN address DROP NOT NULL;
+ALTER TABLE withdrawal_requests ALTER COLUMN network DROP NOT NULL;
+
+-- Widen withdrawal status check to include 'failed'.
+DO $$
+DECLARE
+    con_name TEXT;
+BEGIN
+    SELECT conname INTO con_name
+    FROM pg_constraint
+    WHERE conrelid = 'withdrawal_requests'::regclass
+      AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%status%';
+    IF con_name IS NOT NULL THEN
+        EXECUTE format(
+            'ALTER TABLE withdrawal_requests DROP CONSTRAINT %I', con_name);
+    END IF;
+    ALTER TABLE withdrawal_requests
+        ADD CONSTRAINT withdrawal_requests_status_check
+        CHECK (status IN ('pending', 'processing', 'completed',
+                          'rejected', 'failed'));
+EXCEPTION WHEN duplicate_object THEN
+    NULL;
+END $$;
+
+-- OPTIONAL manual cleanup (run only after export/backup, by hand):
+-- DROP TABLE IF EXISTS ivorypay_payments;
+-- DROP TABLE IF EXISTS ivorypay_webhook_events;
+-- DROP TABLE IF EXISTS ivorypay_permanent_addresses;
+-- DROP TABLE IF EXISTS vip_plans;
+-- DROP TABLE IF EXISTS vip_subscriptions;

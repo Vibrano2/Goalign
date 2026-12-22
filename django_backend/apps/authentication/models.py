@@ -57,9 +57,24 @@ class AccountSecurity(models.Model):
     )
     email_verified = models.BooleanField(default=False)
     email_verified_at = models.DateTimeField(null=True, blank=True)
-    email_otp_code = models.CharField(max_length=6, blank=True, default='')
-    email_otp_expires_at = models.DateTimeField(null=True, blank=True)
+    # OTPs are stored only as HMAC hashes, separated by purpose so an
+    # email-verification code can never be replayed as a reset code.
+    # Attempts/last-sent drive per-account lockout and resend cooldown.
+    email_verify_otp_hash = models.CharField(max_length=64, blank=True, default='')
+    email_verify_otp_expires_at = models.DateTimeField(null=True, blank=True)
+    email_verify_otp_attempts = models.PositiveSmallIntegerField(default=0)
+    email_verify_otp_last_sent_at = models.DateTimeField(null=True, blank=True)
+    password_reset_otp_hash = models.CharField(max_length=64, blank=True, default='')
+    password_reset_otp_expires_at = models.DateTimeField(null=True, blank=True)
+    password_reset_otp_attempts = models.PositiveSmallIntegerField(default=0)
+    password_reset_otp_last_sent_at = models.DateTimeField(null=True, blank=True)
     totp_secret = models.CharField(max_length=64, blank=True, default='')
+    # Pending secret from an in-progress setup/re-setup. It only
+    # replaces totp_secret after enable succeeds, so starting a
+    # re-setup never locks the user out of the current authenticator.
+    totp_pending_secret = models.CharField(max_length=64, blank=True, default='')
+    totp_failed_attempts = models.PositiveSmallIntegerField(default=0)
+    totp_locked_until = models.DateTimeField(null=True, blank=True)
     totp_enabled = models.BooleanField(default=False)
     totp_enabled_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)

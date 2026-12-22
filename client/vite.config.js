@@ -8,21 +8,9 @@ export default defineConfig({
     react(),
     tailwindcss(),
   ],
-  server: {
-    proxy: {
-      '/bybit-api': {
-        target: 'https://api.bybit.com',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/bybit-api/, '')
-      },
-      '/bybit-ws': {
-        target: 'wss://stream.bybit.com',
-        ws: true,
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/bybit-ws/, '')
-      }
-    }
-  },
+  // No dev proxies: chart history goes through the backend
+  // /api/market/kline proxy in dev and production alike (the old
+  // /bybit-api Vite proxy masked a production-only page crash).
   optimizeDeps: {
     force: true,
     include: ['@sumsub/websdk']

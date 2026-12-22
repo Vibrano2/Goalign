@@ -27,12 +27,19 @@ CREATE TABLE IF NOT EXISTS withdrawal_requests (
     user_id INT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     asset VARCHAR(20) NOT NULL,
     amount DECIMAL(30, 8) NOT NULL CHECK (amount > 0),
-    address TEXT NOT NULL,
-    network VARCHAR(50) NOT NULL,
+    address TEXT, -- nullable: legacy fiat rows have no crypto address
+    network VARCHAR(50),
     status VARCHAR(20) NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'processing', 'completed', 'rejected')),
+        CHECK (status IN ('pending', 'processing', 'completed', 'rejected', 'failed')),
     -- "completed" requires provider_txid to be set — enforced by the trigger below.
     provider_txid TEXT,                     -- Set only by real provider callback (Phase 2)
+    -- Legacy payout fields (historical rows only; new withdrawals are
+    -- crypto-only and fiat/mobile-money requests are rejected).
+    payout_method VARCHAR(30) NOT NULL DEFAULT 'crypto',
+    fiat_currency VARCHAR(10),
+    account_number VARCHAR(64),
+    bank_code VARCHAR(32),
+    account_name VARCHAR(255),
     idempotency_key VARCHAR(255) NOT NULL,  -- Client-supplied, unique per user
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
