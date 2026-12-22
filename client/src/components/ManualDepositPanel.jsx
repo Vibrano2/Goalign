@@ -310,15 +310,29 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
 
             <div>
               <label className="block text-xs font-medium text-secondary mb-1">
-                Note (optional)
+                Reference (optional)
               </label>
               <input
                 type="text"
                 value={proofNote}
                 onChange={(e) => setProofNote(e.target.value)}
-                placeholder="Sender wallet address or note (optional)"
+                placeholder="e.g. School, Investment, Savings"
+                maxLength={120}
                 className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm text-primary"
               />
+              <div className="flex flex-wrap gap-1.5 mt-1.5">
+                {['School', 'Investment', 'Savings', 'Business', 'Family'].map((label) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => setProofNote(label)}
+                    className={`px-2.5 py-1 rounded-full text-xs font-medium border ${proofNote === label ? 'bg-primary text-white border-primary' : 'text-secondary border-gray-200 hover:border-primary'}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-secondary mt-1">For your records — shown in your deposit history.</p>
             </div>
 
             <div className="md:col-span-2">
@@ -371,8 +385,11 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
                           ? Number(d.amount).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 8 })
                           : 'detecting…'}
                     </td>
-                    <td className="py-2 pr-3 font-mono text-secondary truncate max-w-[160px]" title={d.tx_reference}>
-                      {d.tx_reference}
+                    <td className="py-2 pr-3 text-secondary max-w-[160px]">
+                      <div className="truncate font-medium text-primary" title={d.proof_note || ''}>
+                        {d.proof_note && d.proof_note !== 'auto-detected' ? d.proof_note : '—'}
+                      </div>
+                      <div className="font-mono truncate" title={d.tx_reference}>{d.tx_reference}</div>
                     </td>
                     <td className="py-2">
                       <span
