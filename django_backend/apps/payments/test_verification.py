@@ -211,6 +211,16 @@ class HdDerivationTests(SimpleTestCase):
         self.assertNotEqual(first, second)
         self.assertTrue(first.startswith('bc1q'))
 
+    def test_bip84_standard_external_chain_vector(self):
+        # BIP84 test vector account zpub; m/0/0 must be the standard
+        # first receive address so wallets can sweep deposits.
+        zpub = ('zpub6qKJA3q4mhhZXBd8KWAFY31ekocT7Lt3QAhx93dquzk7Rv1e9'
+                'ci8h1CLsXoYeMpjLf6XHMnYCtKyARmeh3hN4EAmgT8pNFtDqzevMe99X2J')
+        address, path = derive_address(zpub, 'BTC', 0)
+        self.assertEqual(path, 'm/0/0')
+        self.assertEqual(
+            address, 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu')
+
 
 class UnsupportedPairTests(SimpleTestCase):
     def test_unverifiable_pair_fails_closed(self):

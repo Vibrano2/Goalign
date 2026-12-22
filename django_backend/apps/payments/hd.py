@@ -319,14 +319,19 @@ def address_for_key(key, network, address_type=None):
 
 
 def derive_address(extended_public_key, network, index, address_type=None):
-    """(address, derivation_path) for ``index`` under an xpub."""
+    """(address, derivation_path) for ``index`` under an account xpub.
+
+    Uses the standard external chain ``m/0/<index>`` so the derived
+    addresses appear as ordinary receive addresses in Sparrow /
+    Electrum / hardware wallets and can be swept from there.
+    """
     key = ExtendedPublicKey.parse(extended_public_key)
-    child = key.derive(index)
+    child = key.derive(0).derive(index)
     # Testnet BTC: tpub/vpub keys produce tb1/m/n addresses.
     if network.upper() == 'BTC' and key.version in (0x043587CF, 0x045F1CF6):
         resolved = (address_type or key.default_address_type).lower()
         compressed = _serialize_pubkey(child.point)
         if resolved == 'p2wpkh':
-            return bech32_encode('tb', 0, hash160(compressed)), f'm/{index}'
-        return base58check_encode(b'\x6f' + hash160(compressed)), f'm/{index}'
-    return address_for_key(child, network, address_type), f'm/{index}'
+            return bech32_encode('tb', 0, hash160(compressed)), f'm/0/{index}'
+        return base58check_encode(b'\x6f' + hash160(compressed)), f'm/0/{index}'
+    return address_for_key(child, network, address_type), f'm/0/{index}'

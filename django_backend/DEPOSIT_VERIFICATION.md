@@ -24,7 +24,7 @@ Watch-only extended **public** keys only.
 | XRP | XRP | Address pool (+ optional destination tag) | load pool rows |
 | ADA | ADA | Address pool | load pool rows |
 
-- HD derivation index = account id (`m/<account_id>` under the
+- HD derivation index = account id (`m/0/<account_id>` under the
   account-level xpub). Export the account xpub/zpub from your
   wallet (e.g. Sparrow/Electrum "account extended public key").
   Optional `DEPOSIT_ADDRESS_TYPE_<NETWORK>=p2wpkh|p2pkh`.
