@@ -10,15 +10,17 @@ Resolution order for an (asset, network) pair:
    find every deposit. No private keys are involved.
 3. Claim an unassigned address from ``DepositAddressPool``
    (admin-provisioned; the only route for SOL/ADA/XRP here).
-4. Otherwise ``None``: deposits for the pair are disabled. There
-   is deliberately no fallback to a shared platform address.
+4. Otherwise ``None`` here; the caller may fall back to an active
+   shared ``DepositAddressConfig`` address (paste-txid mode, see
+   ``shared_address_config``), or the pair is Coming soon.
 """
 import os
 
 from django.db import IntegrityError, transaction
 
 from .hd import derive_address
-from .models import DepositAddressPool, UserDepositAddress
+from .models import (
+    DepositAddressConfig, DepositAddressPool, UserDepositAddress)
 from .validation import validate_address
 from .verification import VERIFIABLE_PAIRS
 
@@ -47,6 +49,25 @@ def deposit_pair_available(asset, network):
         assigned_account__isnull=True).exists() or \
         UserDepositAddress.objects.filter(
             asset=asset, network=network, is_active=True).exists()
+
+
+def shared_address_config(asset, network):
+    """Active shared platform address row for the pair, or None.
+
+    Fallback only, used when no per-user route is configured.
+    Shared deposits require a pasted txid verified on-chain;
+    they are never auto-scanned (a shared address cannot
+    attribute a payment to a user).
+    """
+    asset = str(asset).upper()
+    network = str(network).upper()
+    if (asset, network) not in VERIFIABLE_PAIRS:
+        return None
+    row = DepositAddressConfig.objects.filter(
+        asset=asset, network=network, is_active=True).first()
+    if row is None or not row.address.strip():
+        return None
+    return row
 
 
 def get_or_assign_address(account, asset, network):

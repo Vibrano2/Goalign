@@ -70,11 +70,11 @@ class DepositAddressView(APIView):
     """
     GET /api/wallet/deposit-address[?coin=USDT&network=TRC20]
 
-    Returns the authenticated user's unique deposit address per
-    asset/network (same data as GET /api/wallet/deposit/manual).
-    With coin+network, also returns that address as ``address``.
-    Deposits credit automatically after on-chain verification
-    (>= 3 confirmations to the user's address).
+    Returns deposit channels per asset/network with mode
+    (per_user_auto unique address, shared_txid shared platform
+    address, or unavailable). With coin+network, also returns
+    that address as ``address``. Deposits credit only after
+    on-chain verification (>= 3 confirmations).
     """
     permission_classes = [IsAuthenticated]
 
@@ -91,10 +91,12 @@ class DepositAddressView(APIView):
         payload = {
             'manual': True,
             'channels': channels,
-            'message': 'Send to your unique address, then submit the '
+            'message': 'Per-user channels are detected automatically; '
+                       'shared channels require submitting the '
                        'transaction ID via POST '
-                       '/api/wallet/deposit/manual. It credits after '
-                       'on-chain verification (3 confirmations).',
+                       '/api/wallet/deposit/manual. Credit only '
+                       'after on-chain verification '
+                       '(3 confirmations).',
         }
         if coin or network:
             match = next(
@@ -102,7 +104,7 @@ class DepositAddressView(APIView):
                  if (not coin or c['asset'].upper() == coin)
                  and (not network or c['network'].upper() == network)),
                 None)
-            if match is None:
+            if match is None or match.get('mode') == 'unavailable':
                 payload['error'] = (
                     'No deposit channel available for '
                     f'{coin or "any asset"} on {network or "any network"}.')
@@ -113,7 +115,7 @@ class DepositAddressView(APIView):
                 'network': match['network'],
                 'channel': match,
             })
-        elif not channels:
+        elif not any(c.get('mode') != 'unavailable' for c in channels):
             payload['error'] = 'No manual deposit channels are configured yet.'
             return Response(payload, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         return Response(payload, status=status.HTTP_200_OK)

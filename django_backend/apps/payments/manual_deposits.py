@@ -7,7 +7,7 @@ credited amount is the on-chain output amount, never the typed
 amount. Admins cannot credit by typing an amount; they can reject a
 deposit or trigger re-verification.
 
-Fail-closed everywhere: no assigned address, no verifier for the
+Fail-closed everywhere: no address route, no verifier for the
 pair, API down, wrong recipient, block-hash-as-txid, or < 3
 confirmations all mean no credit.
 """
@@ -22,7 +22,9 @@ from apps.audit.services import record_admin_action
 from apps.authentication.models import GoalignAccount
 from apps.ledger.services import post_ledger_transaction
 
-from .addresses import deposit_pair_available, get_or_assign_address
+from .addresses import (
+    deposit_pair_available, get_or_assign_address,
+    shared_address_config)
 from .models import (
     DepositAddressConfig, ManualDeposit, UserDepositAddress)
 from .validation import (
@@ -79,50 +81,69 @@ def _grace_hours():
         return 72
 
 
-def get_deposit_channels(account=None):
-    """Deposit channels for a user: their unique address per pair.
+def resolve_deposit_channel(account, asset, network):
+    """Channel for one pair: per-user, shared, or unavailable.
 
-    Only pairs with a verifier AND an address route (xpub or pool)
-    are listed as available. Without an account (legacy callers)
-    no addresses are exposed.
+    Per-user (xpub/pool) always wins. Shared is the legacy
+    platform address with verified paste-txid. Neither means
+    Coming soon. Returns a dict with mode/address/auto_detect.
+    """
+    asset = str(asset).upper()
+    network = str(network).upper()
+    base = {
+        'id': f'{asset}-{network}', 'asset': asset, 'network': network,
+        'label': f'{asset} ({network})', 'address': None,
+        'destination_tag': None, 'auto_detect': False,
+        'is_active': False, 'per_user_address': False,
+        'required_confirmations': REQUIRED_CONFIRMATIONS,
+    }
+    if account is not None and deposit_pair_available(asset, network):
+        row = get_or_assign_address(account, asset, network)
+        if row is not None:
+            auto = auto_detect_supported(asset, network)
+            return {**base, 'mode': 'per_user_auto',
+                    'address': row.address,
+                    'destination_tag': row.destination_tag,
+                    'auto_detect': auto, 'is_active': True,
+                    'per_user_address': True,
+                    'note': ('Your unique deposit address. Send only '
+                             f'{asset} on {network} to it; it is '
+                             'detected automatically.' if auto else
+                             'Your unique deposit address. Send only '
+                             f'{asset} on {network} to it, then paste '
+                             'the transaction ID below.')}
+    shared = shared_address_config(asset, network)
+    if shared is not None:
+        return {**base, 'mode': 'shared_txid',
+                'address': shared.address, 'is_active': True,
+                'note': (f'Send only {asset} on {network} to this '
+                         'address, then paste your transaction ID — '
+                         'we verify it on-chain and credit after '
+                         f'{REQUIRED_CONFIRMATIONS} confirmations.')}
+    return {**base, 'mode': 'unavailable',
+            'note': f'{asset} ({network}) deposits are not '
+                    'available yet.'}
+
+
+def get_deposit_channels(account=None):
+    """Deposit channels for every supported pair, with mode.
+
+    mode is 'per_user_auto' (unique address), 'shared_txid'
+    (shared platform address, txid required), or 'unavailable'
+    (Coming soon). Without an account no per-user address is
+    assigned, so per-user pairs report unavailable unless a
+    shared address exists.
     """
     channels = []
     for asset, networks in sorted(ASSET_NETWORKS.items()):
         for network in sorted(networks):
-            if not deposit_pair_available(asset, network):
-                continue
-            address = None
-            destination_tag = None
-            if account is not None:
-                row = get_or_assign_address(account, asset, network)
-                if row is None:
-                    continue
-                address = row.address
-                destination_tag = row.destination_tag
-            channels.append({
-                'id': f'{asset}-{network}',
-                'asset': asset,
-                'network': network,
-                'label': f'{asset} ({network})',
-                'address': address,
-                'destination_tag': destination_tag,
-                'auto_detect': auto_detect_supported(asset, network),
-                'note': ('Your unique deposit address. Send only '
-                         f'{asset} on {network} to it; it is detected '
-                         'automatically.'
-                         if auto_detect_supported(asset, network) else
-                         'Your unique deposit address. Send only '
-                         f'{asset} on {network} to it, then paste the '
-                         'transaction ID below.'),
-                'is_active': True,
-                'per_user_address': True,
-                'required_confirmations': REQUIRED_CONFIRMATIONS,
-            })
+            channels.append(
+                resolve_deposit_channel(account, asset, network))
     return channels
 
 
 def get_all_deposit_channels():
-    """Legacy shared-address configs (admin view, historical only)."""
+    """Shared-address configs (admin view)."""
     rows = DepositAddressConfig.objects.all().order_by('asset', 'network')
     return [{
         'id': row.id, 'asset': row.asset, 'network': row.network,
@@ -154,6 +175,7 @@ def serialize_manual_deposit(dep):
         'verification_status': dep.verification_status,
         'verification_reason': dep.verification_reason,
         'tx_reference': dep.tx_reference,
+        'channel': dep.channel,
         'destination_address': dep.destination_address,
         'destination_tag': dep.destination_tag,
         'explorer_url': explorer_url(dep.network, dep.tx_reference),
@@ -200,12 +222,26 @@ def create_manual_deposit(account, data):
         except ValueError as exc:
             return None, str(exc), 400
 
-    # Fail closed: no per-user address route -> deposits disabled.
-    # There is no shared-address fallback.
-    address_row = get_or_assign_address(account, asset, network)
-    if address_row is None:
-        return None, (
-            f'{asset} ({network}) deposits are not available yet.'), 400
+    # Per-user address wins; else shared platform address with
+    # verified paste-txid (txid is required above for every
+    # submission; auto-detected deposits are created internally).
+    # Neither configured -> fail closed (Coming soon).
+    address_row = None
+    if deposit_pair_available(asset, network):
+        address_row = get_or_assign_address(account, asset, network)
+    if address_row is not None:
+        channel = 'per_user'
+        destination_address = address_row.address
+        destination_tag = address_row.destination_tag
+    else:
+        shared = shared_address_config(asset, network)
+        if shared is None:
+            return None, (
+                f'{asset} ({network}) deposits are not available '
+                'yet.'), 400
+        channel = 'shared'
+        destination_address = shared.address
+        destination_tag = None
 
     pending = ManualDeposit.objects.filter(
         account=account, status='pending').count()
@@ -234,8 +270,9 @@ def create_manual_deposit(account, data):
         amount=amount,
         tx_reference=tx_reference,
         tx_reference_normalized=normalized,
-        destination_address=address_row.address,
-        destination_tag=address_row.destination_tag,
+        channel=channel,
+        destination_address=destination_address,
+        destination_tag=destination_tag,
         proof_note=proof_note,
         status='pending',
         verification_status='unverified',

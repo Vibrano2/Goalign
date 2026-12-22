@@ -82,7 +82,16 @@ class ManualDeposit(models.Model):
     # of the same tx paying different users can each be claimed.
     tx_reference_normalized = models.CharField(
         max_length=255, null=True, blank=True)
-    # The user's assigned deposit address at submission time.
+    # How the deposit address was resolved: 'per_user' (unique
+    # address, auto-detectable) or 'shared' (legacy platform
+    # address, paste-txid only; first valid claim wins).
+    channel = models.CharField(
+        max_length=20,
+        choices=[('per_user', 'Per-user address'),
+                 ('shared', 'Shared platform address')],
+        default='per_user')
+    # Deposit address at submission time (user's unique address,
+    # or the shared platform address in shared mode).
     destination_address = models.CharField(
         max_length=255, blank=True, default='')
     destination_tag = models.BigIntegerField(null=True, blank=True)
@@ -205,12 +214,15 @@ class DepositAddressPool(models.Model):
 
 
 class DepositAddressConfig(models.Model):
-    """Legacy shared platform deposit address (pre-verification).
+    """Shared platform deposit address (fallback mode).
 
-    No longer used for new deposits: a shared address cannot
-    attribute a payment to a user. Retained so historical rows and
-    the admin screen keep working; new deposits require a
-    per-user ``UserDepositAddress`` and fail closed without one.
+    Used only when no per-user route (xpub/pool) is configured for
+    the pair: the user sends to this address and must paste the
+    txid, which is verified on-chain (pays this address, >= 3
+    confirmations, on-chain amount, one claim per output). A
+    shared address cannot attribute a payment by itself, so it is
+    never auto-scanned and the first valid claim of an output
+    wins. Per-user addresses always take precedence.
     """
 
     id = models.BigAutoField(primary_key=True)

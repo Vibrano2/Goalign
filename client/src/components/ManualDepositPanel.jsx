@@ -92,6 +92,11 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
   const activeChannel = channels.find(
     (c) => c.asset === asset && c.network === network
   );
+  const mode = activeChannel?.mode
+    || (activeChannel?.address ? 'per_user_auto' : 'unavailable');
+  const isShared = mode === 'shared_txid';
+  const isAvailable = mode !== 'unavailable' && !!activeChannel?.address;
+  const showTxid = isShared || showAdvanced;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -102,7 +107,9 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
       return;
     }
     if (!txReference.trim()) {
-      setError('Paste the transaction ID from your wallet, or just wait — deposits to your address are detected automatically.');
+      setError(isShared
+        ? 'Paste the transaction ID from your wallet — it is required so we can verify your deposit on-chain.'
+        : 'Paste the transaction ID from your wallet, or just wait — deposits to your address are detected automatically.');
       return;
     }
     setSubmitting(true);
@@ -152,10 +159,12 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
         Deposit Crypto
       </h3>
       <p className="text-xs text-secondary mb-4">
-        Send funds to your unique deposit address below — that's it. Your deposit is detected automatically and credited after 3 confirmations, for the amount actually received. No transaction ID needed.
+        {isShared
+          ? 'Send funds to the address below, then paste your transaction ID — we verify it on-chain and credit after 3 confirmations, for the amount actually received.'
+          : "Send funds to your unique deposit address below — that's it. Your deposit is detected automatically and credited after 3 confirmations, for the amount actually received. No transaction ID needed."}
       </p>
 
-      {activeChannel ? (
+      {isAvailable ? (
         <div className="mb-4 p-4 rounded-lg bg-blue-50 border border-blue-100 text-xs flex flex-col sm:flex-row items-center gap-4">
           <div className="shrink-0 bg-white p-2 rounded-lg border border-blue-100">
             <QRCodeSVG value={activeChannel.address} size={112} level="M" />
@@ -175,7 +184,11 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
               </button>
             </div>
             <div className="text-secondary mt-1">{activeChannel.note}</div>
-            {activeChannel.auto_detect ? (
+            {isShared ? (
+              <div className="text-amber-700 font-medium mt-1">
+                After sending, paste your transaction ID below — we verify it on-chain and credit after 3 confirmations.
+              </div>
+            ) : activeChannel.auto_detect ? (
               <div className="text-emerald-700 font-medium mt-1">
                 Auto-detection on: send to this address and watch Deposit History below — pending until 3 confirmations, then credited.
               </div>
@@ -242,24 +255,26 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
           </select>
         </div>
 
-        <div className="md:col-span-2">
-          <button
-            type="button"
-            onClick={() => setShowAdvanced((v) => !v)}
-            className="text-xs font-semibold text-primary underline"
-          >
-            {showAdvanced ? 'Hide' : 'Already sent? Paste transaction ID to speed up detection (optional)'}
-          </button>
-          <p className="text-xs text-secondary mt-1">
-            You don't need this — deposits are detected automatically. If you use it, copy the ID from your wallet; never type it by hand.
-          </p>
-        </div>
+        {!isShared && (
+          <div className="md:col-span-2">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="text-xs font-semibold text-primary underline"
+            >
+              {showAdvanced ? 'Hide' : 'Already sent? Paste transaction ID to speed up detection (optional)'}
+            </button>
+            <p className="text-xs text-secondary mt-1">
+              You don't need this — deposits are detected automatically. If you use it, copy the ID from your wallet; never type it by hand.
+            </p>
+          </div>
+        )}
 
-        {showAdvanced && (
+        {showTxid && (
           <>
             <div className="md:col-span-2">
               <label className="block text-xs font-medium text-secondary mb-1">
-                Transaction ID (optional)
+                {isShared ? 'Transaction ID (required)' : 'Transaction ID (optional)'}
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -309,10 +324,10 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
             <div className="md:col-span-2">
               <button
                 type="submit"
-                disabled={submitting || !activeChannel}
+                disabled={submitting || !isAvailable}
                 className="bg-primary text-white px-5 py-2.5 rounded-lg text-sm font-semibold hover:opacity-90 disabled:opacity-50"
               >
-                {submitting ? 'Checking...' : !activeChannel ? 'Coming Soon' : 'Check this transaction'}
+                {submitting ? 'Checking...' : !isAvailable ? 'Coming Soon' : isShared ? 'Verify this transaction' : 'Check this transaction'}
               </button>
             </div>
           </>
@@ -327,7 +342,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
 
       {deposits.length === 0 && (
         <p className="mt-4 text-xs text-secondary">
-          No deposits yet. Send to your address above and it will appear here automatically as pending, then credited after 3 confirmations.
+          No deposits yet. Send to the address above{isShared ? ' and paste your transaction ID' : ''} and it will appear here as pending, then credited after 3 confirmations.
         </p>
       )}
       {deposits.length > 0 && (

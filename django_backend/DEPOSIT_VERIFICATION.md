@@ -1,8 +1,9 @@
 # Deposit verification
 
 Deposits credit **only** after server-side on-chain verification:
-the transaction exists, pays the address assigned to that user, and
-has **≥ 3 confirmations**. The credited amount is the on-chain
+the transaction exists, pays the user's unique address (per-user
+mode) or the shared platform address (shared mode), and has
+**≥ 3 confirmations**. The credited amount is the on-chain
 output amount, never the amount the user typed. Admins cannot
 credit by typing an amount; they can reject or trigger
 re-verification. Anything unverifiable fails closed (no credit).
@@ -32,9 +33,30 @@ Watch-only extended **public** keys only.
   only** into `deposit_address_pool (asset, network, address,
   destination_tag)`. Each is assigned to exactly one user; when the
   pool runs dry, deposits for that pair stop (fail closed).
-- Until a route is configured for a pair, its deposits are
-  disabled and the UI shows no channel. The old shared
-  `deposit_address_configs` addresses are **not** used anymore.
+- Channel resolution per pair: (1) per-user route above →
+  unique address + auto-detection, txid optional; (2) else an
+  active shared `deposit_address_configs` row → shared mode
+  (below); (3) else Coming soon. Only pairs with no address at
+  all show Coming soon.
+
+## Shared-address mode (fallback, verified paste-txid)
+
+Pairs without a per-user route but with an active shared
+`deposit_address_configs` address accept deposits to that one
+platform address. The user **must paste the txid**; it is
+verified exactly like per-user deposits (pays the shared
+address, ≥ 3 confirmations, on-chain amount only, one claim per
+(network, tx, output), fail-closed, sweep/self-send guards).
+The poller never auto-scans shared addresses (it cannot
+attribute a payment) — it only re-verifies pending claims.
+Each deposit records `channel='shared'` + the destination
+address for audit.
+
+**Claim-race risk:** anyone who learns a real deposit txid to
+the shared address can submit it first and be credited; the
+actual sender's later claim is rejected as already claimed.
+This is inherent to shared addresses. Configuring xpubs/pool
+(per-user mode) removes it and always takes precedence.
 
 You sweep deposit addresses to cold storage yourself with the
 wallet that holds the keys; the app can never spend.
@@ -68,9 +90,10 @@ mint (see `EVM_TOKENS` / `SOLANA_MINTS` / `TRON_USDT_CONTRACT` in
 - Read-only audit of past deposits + related withdrawals:
   `python manage.py audit_deposit_verification [--json]`
   (never changes balances; review before any manual correction)
-- Deploy: `manage.py migrate` (payments 0007), then
-  `sql/10-deposit-verification.sql`, set xpub env / load pool,
-  restart, add the poller cron.
+- Deploy: `manage.py migrate` (payments 0007, 0008), then
+  `sql/10-deposit-verification.sql` +
+  `sql/11-shared-deposit-channel.sql`, set xpub env / load pool
+  (or shared configs), restart, add the poller cron.
 
 ## Auto-detection (users never type a txid)
 

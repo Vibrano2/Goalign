@@ -211,7 +211,7 @@ class ManualDepositTests(TestCase):
         self.assertEqual(
             self.submit(asset='BTC', network='TRC20').status_code, 400)
         # Allowlisted pair but no address route configured
-        # (no xpub, no pool): fail closed, no shared fallback.
+        # (no xpub, no pool, no shared config): fail closed.
         self.assertEqual(
             self.submit(asset='ETH', network='ERC20',
                         tx_reference='0x' + TX2).status_code, 400)
@@ -246,7 +246,8 @@ class ManualDepositTests(TestCase):
         auth(self.client, other)
         channels = self.client.get(
             '/api/wallet/deposit/manual').data['channels']
-        usdt = [c for c in channels if c['asset'] == 'USDT'][0]
+        usdt = [c for c in channels if c['asset'] == 'USDT'
+                and c['network'] == 'TRC20'][0]
         self.assertEqual(usdt['address'], TRON_ADDRESS_2)
         self.assertNotEqual(usdt['address'], TRON_ADDRESS)
         # Pending cap still applies (mock = transient/pending).
@@ -302,8 +303,10 @@ class HdAddressTests(TestCase):
             auth(self.client, self.user)
             channels = self.client.get(
                 '/api/wallet/deposit/manual').data['channels']
-            self.assertEqual(
-                [c for c in channels if c['asset'] == 'BTC'], [])
+            btc = [c for c in channels if c['asset'] == 'BTC']
+            self.assertEqual(len(btc), 1)
+            self.assertEqual(btc[0]['mode'], 'unavailable')
+            self.assertIsNone(btc[0]['address'])
             response = self.client.post(
                 '/api/wallet/deposit/manual',
                 {'asset': 'BTC', 'network': 'BTC', 'amount': '0.1',
@@ -391,7 +394,10 @@ class DepositAddressEndpointTests(TestCase):
         response = self.client.get('/api/wallet/deposit-address')
         self.assertEqual(response.status_code, 200, response.data)
         self.assertTrue(response.data['manual'])
-        self.assertEqual(len(response.data['channels']), 1)
+        available = [c for c in response.data['channels']
+                     if c['mode'] != 'unavailable']
+        self.assertEqual(len(available), 1)
+        self.assertEqual(available[0]['mode'], 'per_user_auto')
         response = self.client.get(
             '/api/wallet/deposit-address?coin=USDT&network=TRC20')
         self.assertEqual(response.status_code, 200, response.data)
