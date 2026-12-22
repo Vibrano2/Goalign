@@ -162,14 +162,12 @@ export default function AdminManualDepositsPanel() {
         setFormError('Enter the actual amount received.');
         return;
       }
-      if (!formTxid.trim()) {
-        setFormError('Enter the real transaction ID from your wallet/explorer.');
-        return;
-      }
       body = {
         ...body,
         verified_amount: formAmount.trim(),
-        tx_reference: formTxid.replace(/\s+/g, ''),
+        // Transaction ID optional for now: blank approves on the
+        // amount alone; supplied txid is verified on-chain.
+        tx_reference: formTxid.replace(/\s+/g, '') || undefined,
       };
     } else {
       body = { ...body, admin_note: formNote.trim() };
@@ -210,7 +208,7 @@ export default function AdminManualDepositsPanel() {
         <div>
           <h3 className="text-lg font-bold">Deposit Verification</h3>
           <p className="text-xs text-slate-400">
-            Admin validates shared-address deposits before they show in user balances: check the wallet, then Approve with the actual amount received and the real transaction ID. The server verifies that transaction paid the deposit address and credits the on-chain amount at 3 confirmations — typing alone never credits.
+            Admin validates shared-address deposits before they show in user balances: check the wallet, then Approve with the actual amount received. Transaction ID is optional for now — leave it blank to approve on the amount alone, or paste it and the server verifies it paid the deposit address and credits the on-chain amount at 3 confirmations.
           </p>
         </div>
         <div className="flex gap-2 text-xs">
@@ -380,12 +378,12 @@ export default function AdminManualDepositsPanel() {
                             <label className="block">
                               <span className="block text-slate-300 font-semibold mb-1">Actual amount received ({d.asset})</span>
                               <input type="number" step="any" min="0" value={formAmount} onChange={(e) => setFormAmount(e.target.value)} className="w-full bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2.5 text-white" />
-                              <span className="block text-slate-500 mt-1">User claimed {d.amount} {d.asset}. Credited amount is read from the blockchain.</span>
+                              <span className="block text-slate-500 mt-1">User claimed {d.amount} {d.asset}. This amount is credited if no transaction ID is given.</span>
                             </label>
                             <label className="block">
-                              <span className="block text-slate-300 font-semibold mb-1">Real transaction ID</span>
-                              <input type="text" value={formTxid} onChange={(e) => setFormTxid(e.target.value)} placeholder="Paste txid from wallet/explorer" autoCapitalize="off" autoCorrect="off" className="w-full bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2.5 text-white font-mono break-all" />
-                              <span className="block text-slate-500 mt-1">Must have paid {d.destination_address || 'the deposit address'}.</span>
+                              <span className="block text-slate-300 font-semibold mb-1">Transaction ID (optional)</span>
+                              <input type="text" value={formTxid} onChange={(e) => setFormTxid(e.target.value)} placeholder="Optional — paste txid from wallet/explorer" autoCapitalize="off" autoCorrect="off" className="w-full bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2.5 text-white font-mono break-all" />
+                              <span className="block text-slate-500 mt-1">Leave blank to approve without it for now. If given, it must have paid {d.destination_address || 'the deposit address'}.</span>
                             </label>
                           </>
                         )}

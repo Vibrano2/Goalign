@@ -44,6 +44,7 @@ class ManualDeposit(models.Model):
         ('verified', 'Verified'),
         ('failed', 'Verification failed'),
         ('admin_review', 'Pending admin review'),
+        ('admin_approved', 'Approved by admin (no txid)'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

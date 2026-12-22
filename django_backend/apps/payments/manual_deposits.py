@@ -511,14 +511,16 @@ def approve_manual_deposit(deposit_id, admin_account, note='',
                            tx_reference=None):
     """Admin validation of a deposit.
 
-    Guardrail: admin approval can never credit by typing. The
-    admin enters the actual received amount AND the real txid;
-    the system verifies that txid on-chain pays the destination
-    address and credits the on-chain amount at >= 3 confirmations
-    (pending until then, poller completes it). A txid that did
-    not pay the address can never credit. With no txid supplied
-    this is the old re-verify action (not allowed for deposits
-    waiting in admin review, which need the real txid).
+    Temporary owner decision (until fully ready): for deposits in
+    admin review / failed, the admin may approve with the actual
+    received amount alone -- no txid required -- and that amount
+    is credited atomically, audit-logged with a no-txid flag.
+    If a txid IS supplied, the on-chain path is unchanged: it
+    must pay the destination address and credits the on-chain
+    amount at >= 3 confirmations. Self-approval stays blocked
+    and an already-approved deposit can never credit twice.
+    With no txid and no admin-review status this remains the
+    old re-verify action.
     """
     dep = ManualDeposit.objects.filter(id=deposit_id).first()
     if not dep:
@@ -539,11 +541,78 @@ def approve_manual_deposit(deposit_id, admin_account, note='',
         if admin_amount <= 0:
             return None, 'Actual received amount must be greater than zero.', 400
 
-    if dep.verification_status == 'admin_review' and not admin_txid:
-        return None, (
-            'Enter the real transaction ID you verified in the '
-            'wallet/explorer. Admin approval credits only a '
-            'transaction that actually paid the deposit address.'), 400
+    if dep.verification_status in ('admin_review', 'failed') \
+            and not admin_txid:
+        # Temporary: approve on admin-entered amount alone.
+        if admin_amount is None:
+            return None, (
+                'Enter the actual amount received in the wallet.'), 400
+        credit_amount = admin_amount.quantize(
+            _EIGHT_DP, rounding=ROUND_DOWN)
+        if credit_amount <= 0:
+            return None, (
+                'Actual received amount must be greater than zero.'), 400
+        with transaction.atomic():
+            locked = (ManualDeposit.objects.select_for_update()
+                      .get(id=dep.id))
+            if locked.status != 'pending' or locked.credited:
+                return None, f'Deposit is already {locked.status}.', 409
+            if admin_account is not None and \
+                    getattr(admin_account, 'id', None) == locked.account_id:
+                return None, 'You cannot approve your own deposit.', 403
+            account = GoalignAccount.objects.get(id=locked.account_id)
+            post_ledger_transaction(
+                reference_id=f'MANUAL_DEP_{locked.id}',
+                transaction_type='MANUAL_DEPOSIT',
+                description=(
+                    f'Admin-approved {locked.asset} '
+                    f'({locked.network}) deposit (no txid)'),
+                entries=[
+                    {'user': account, 'account_type': 'spot',
+                     'asset': locked.asset, 'direction': 'credit',
+                     'amount': credit_amount},
+                    {'user': None,
+                     'account_type': 'system_manual_deposits',
+                     'asset': locked.asset, 'direction': 'debit',
+                     'amount': credit_amount},
+                ],
+            )
+            locked.status = 'approved'
+            locked.credited = True
+            locked.verified_amount = credit_amount
+            locked.verification_status = 'admin_approved'
+            locked.verification_reason = (
+                'Approved by admin without transaction ID.')
+            locked.admin_note = str(note or '').strip()[
+                :MAX_ADMIN_NOTE_LENGTH]
+            locked.reviewed_by = (
+                getattr(admin_account, 'email', '')
+                or str(getattr(admin_account, 'id', 'admin')))
+            locked.reviewed_at = timezone.now()
+            locked.save(update_fields=[
+                'status', 'credited', 'verified_amount',
+                'verification_status', 'verification_reason',
+                'admin_note', 'reviewed_by', 'reviewed_at',
+                'updated_at'])
+            if request is not None:
+                record_admin_action(
+                    request=request,
+                    action='MANUAL_DEPOSIT_ADMIN_APPROVED_NO_TXID',
+                    target_type='manual_deposit',
+                    target_identifier=str(locked.id),
+                    target_account=account,
+                    metadata={
+                        'admin_id': getattr(admin_account, 'id', None),
+                        'asset': locked.asset,
+                        'network': locked.network,
+                        'claimed_amount': str(locked.amount),
+                        'admin_entered_amount': str(admin_amount),
+                        'credited_amount': str(credit_amount),
+                        'no_txid': True,
+                        'reference': locked.proof_note,
+                        'user_submitted_reference': locked.tx_reference,
+                    })
+            return locked, None, 200
     if admin_txid:
         if admin_amount is None:
             return None, (

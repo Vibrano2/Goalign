@@ -105,10 +105,10 @@ class AdminManualDepositListView(APIView):
 class AdminApproveManualDepositView(APIView):
     """POST /api/admin/deposits/manual/<uuid>/approve (admin only).
 
-    Admin validation: admin enters actual received amount + real
-    txid; crediting happens only when verification proves the tx
-    pays the destination address with >= 3 confirmations, for the
-    on-chain amount. Admins cannot credit by typing alone.
+    Admin validation: admin enters the actual received amount;
+    txid is optional for now (temporary). With a txid, crediting
+    requires on-chain verification (>= 3 confirmations, on-chain
+    amount); without one, the admin-entered amount credits.
     """
 
     permission_classes = [IsGoalignAdmin]
@@ -138,7 +138,9 @@ class AdminApproveManualDepositView(APIView):
             return Response({'error': err}, status=http_status)
         return Response({
             'message': (
-                'Deposit verified on-chain and credited.'
+                ('Deposit approved and credited.'
+                if dep.verification_status == 'admin_approved' else
+                'Deposit verified on-chain and credited.')
                 if dep.credited else
                 'Transaction verified; it will credit automatically '
                 'at 3 confirmations.'),
