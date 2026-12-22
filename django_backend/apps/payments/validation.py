@@ -263,16 +263,25 @@ def validate_txid(network, txid):
         return 'Transaction ID is required.'
     if network in ('ERC20', 'BEP20'):
         if not re.match(r'^0x[0-9a-fA-F]{64}$', txid):
-            return f'Transaction ID must be a 0x-prefixed 64-hex-character {network} hash.'
+            return ('That does not look like a complete transaction ID. '
+                    'Copy it from your wallet instead of typing it -- '
+                    'or skip it: deposits to your address are detected '
+                    'automatically.')
         return None
     if network in ('TRC20', 'BTC', 'LTC', 'DOGE', 'XRP', 'ADA'):
         if not _HEX64_RE.match(txid):
-            return f'Transaction ID must be a 64-hex-character {network} hash.'
+            return ('That does not look like a complete transaction ID. '
+                    'Copy it from your wallet instead of typing it -- '
+                    'or skip it: deposits to your address are detected '
+                    'automatically.')
         return None
     if network == 'SOL':
         raw = _b58decode(txid)
         if raw is None or len(raw) != 64:
-            return 'Transaction ID must be a valid Solana signature.'
+            return ('That does not look like a complete transaction ID. '
+                    'Copy it from your wallet instead of typing it -- '
+                    'or skip it: deposits to your address are detected '
+                    'automatically.')
         return None
     # Unknown/legacy network: still refuse free-form junk.
     if len(txid) < 8 or len(txid) > 128 or any(c.isspace() for c in txid):

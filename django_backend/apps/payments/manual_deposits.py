@@ -23,7 +23,8 @@ from apps.authentication.models import GoalignAccount
 from apps.ledger.services import post_ledger_transaction
 
 from .addresses import deposit_pair_available, get_or_assign_address
-from .models import DepositAddressConfig, ManualDeposit
+from .models import (
+    DepositAddressConfig, ManualDeposit, UserDepositAddress)
 from .validation import (
     ASSET_NETWORKS,
     SUPPORTED_ASSETS,
@@ -34,7 +35,9 @@ from .validation import (
     parse_amount,
     validate_txid,
 )
-from .verification import REQUIRED_CONFIRMATIONS, verify_deposit_tx
+from .verification import (
+    REQUIRED_CONFIRMATIONS, auto_detect_supported, scan_address_txs,
+    verify_deposit_tx)
 
 __all__ = [
     'ASSET_NETWORKS', 'SUPPORTED_ASSETS', 'SUPPORTED_NETWORKS',
@@ -43,6 +46,7 @@ __all__ = [
     'serialize_manual_deposit', 'create_manual_deposit',
     'approve_manual_deposit', 'reject_manual_deposit',
     'verify_and_maybe_credit', 'credit_verified_deposit',
+    'scan_deposit_addresses',
 ]
 
 ASSET_OPTIONS = [
@@ -102,8 +106,14 @@ def get_deposit_channels(account=None):
                 'label': f'{asset} ({network})',
                 'address': address,
                 'destination_tag': destination_tag,
-                'note': 'Your unique deposit address. Send only '
-                        f'{asset} on {network} to it.',
+                'auto_detect': auto_detect_supported(asset, network),
+                'note': ('Your unique deposit address. Send only '
+                         f'{asset} on {network} to it; it is detected '
+                         'automatically.'
+                         if auto_detect_supported(asset, network) else
+                         'Your unique deposit address. Send only '
+                         f'{asset} on {network} to it, then paste the '
+                         'transaction ID below.'),
                 'is_active': True,
                 'per_user_address': True,
                 'required_confirmations': REQUIRED_CONFIRMATIONS,
@@ -160,7 +170,8 @@ def serialize_manual_deposit(dep):
 def create_manual_deposit(account, data):
     asset = str(data.get('asset') or 'USDT').strip().upper()
     network = str(data.get('network') or 'TRC20').strip().upper()
-    tx_reference = str(data.get('tx_reference') or '').strip()
+    # Pasted txids often carry spaces/newlines; strip them all.
+    tx_reference = ''.join(str(data.get('tx_reference') or '').split())
     proof_note = str(data.get('proof_note') or '').strip()
 
     if asset not in SUPPORTED_ASSETS:
@@ -179,10 +190,15 @@ def create_manual_deposit(account, data):
     if len(proof_note) > MAX_PROOF_NOTE_LENGTH:
         return None, (
             f'Proof note must be at most {MAX_PROOF_NOTE_LENGTH} characters.'), 400
-    try:
-        amount = parse_amount(data.get('amount'), asset)
-    except ValueError as exc:
-        return None, str(exc), 400
+    # Amount is optional and never credited (the on-chain amount
+    # is); auto-detected deposits have no typed amount at all.
+    if data.get('amount') in (None, ''):
+        amount = Decimal('0')
+    else:
+        try:
+            amount = parse_amount(data.get('amount'), asset)
+        except ValueError as exc:
+            return None, str(exc), 400
 
     # Fail closed: no per-user address route -> deposits disabled.
     # There is no shared-address fallback.
@@ -484,3 +500,86 @@ def reject_manual_deposit(deposit_id, admin_account, note='', request=None):
                 },
             )
     return dep, None, 200
+
+
+def _ingest_discovered(address_row, txid, stats):
+    """Create (or re-check) a deposit for a scanner-discovered txid.
+
+    Idempotent: a tx already known for this account/pair is never
+    recreated, so rescanning cannot duplicate or double-credit
+    (the (network, tx, output) constraint + row-locked credit are
+    the final guards)."""
+    normalized = normalize_tx_reference(txid)
+    existing = ManualDeposit.objects.filter(
+        account_id=address_row.account_id, asset=address_row.asset,
+        network=address_row.network,
+        tx_reference_normalized=normalized).first()
+    if existing is not None:
+        stats['already_known'] += 1
+        # A deposit that only failed because verification was
+        # unreachable past the grace window gets another chance;
+        # definitive failures (wrong recipient, claimed, rejected)
+        # are left alone.
+        if existing.status == 'pending' \
+                and existing.verification_status == 'failed' \
+                and 'could not be verified' in \
+                (existing.verification_reason or ''):
+            dep = verify_and_maybe_credit(existing.id)
+            if dep is not None and dep.credited:
+                stats['credited'] += 1
+        return
+    dep = ManualDeposit.objects.create(
+        account_id=address_row.account_id,
+        asset=address_row.asset,
+        network=address_row.network,
+        amount=Decimal('0'),  # no typed amount; on-chain amount rules
+        tx_reference=txid,
+        tx_reference_normalized=normalized,
+        destination_address=address_row.address,
+        destination_tag=address_row.destination_tag,
+        proof_note='auto-detected',
+        status='pending',
+        verification_status='unverified',
+    )
+    stats['created'] += 1
+    dep = verify_and_maybe_credit(dep.id)
+    if dep is not None and dep.credited:
+        stats['credited'] += 1
+
+
+def scan_deposit_addresses(limit_addresses=500, tx_limit=25):
+    """Scan assigned per-user addresses for incoming deposits.
+
+    Users never submit a txid for auto-detected pairs: candidates
+    are discovered here and verified/credited by the existing
+    flow (pending until >= 3 confirmations, on-chain amount only,
+    fail-closed). Bounded to assigned addresses and recent txs;
+    API errors skip that address until the next run. Returns a
+    stats dict for the poller command / logs.
+    """
+    stats = {'addresses_scanned': 0, 'unsupported': 0,
+             'transient_errors': 0, 'discovered': 0, 'created': 0,
+             'credited': 0, 'already_known': 0}
+    rows = (UserDepositAddress.objects
+            .filter(is_active=True)
+            .order_by('id')[:limit_addresses])
+    for row in rows:
+        if not auto_detect_supported(row.asset, row.network):
+            stats['unsupported'] += 1
+            continue
+        stats['addresses_scanned'] += 1
+        result = scan_address_txs(
+            row.asset, row.network, row.address,
+            destination_tag=row.destination_tag, limit=tx_limit)
+        if result.outcome == 'unsupported':
+            stats['unsupported'] += 1
+            continue
+        if result.outcome != 'ok':
+            # API down: no records created, nothing credited,
+            # retried next run.
+            stats['transient_errors'] += 1
+            continue
+        stats['discovered'] += len(result.txids)
+        for txid in result.txids:
+            _ingest_discovered(row, txid, stats)
+    return stats

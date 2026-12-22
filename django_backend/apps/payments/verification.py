@@ -135,6 +135,13 @@ def _verify_esplora(asset, network, txid, address):
         except _NotFound:
             return _transient('Transaction not found yet; it may still '
                               'be propagating.')
+    # A tx spending FROM the deposit address is an operator sweep;
+    # its change output back to the address is not a new deposit.
+    for vin in tx.get('vin') or []:
+        prevout = vin.get('prevout') or {}
+        if prevout.get('scriptpubkey_address') == address:
+            return _failed('Transaction spends from the deposit '
+                           'address (sweep), not a deposit.')
     outputs = []
     total_sats = 0
     for index, vout in enumerate(tx.get('vout') or []):
@@ -173,6 +180,10 @@ def _verify_blockcypher(asset, network, txid, address):
         except _NotFound:
             return _transient('Transaction not found yet; it may still '
                               'be propagating.')
+    for inp in tx.get('inputs') or []:
+        if address in (inp.get('addresses') or []):
+            return _failed('Transaction spends from the deposit '
+                           'address (sweep), not a deposit.')
     outputs = []
     total = 0
     for index, output in enumerate(tx.get('outputs') or []):
@@ -243,6 +254,9 @@ def _verify_evm(asset, network, txid, address):
         confirmations = max(0, current - block_number + 1)
 
     if asset in ('ETH', 'BNB'):
+        if (tx.get('from') or '').lower() == address:
+            return _failed('Transaction spends from the deposit '
+                           'address (sweep), not a deposit.')
         if (tx.get('to') or '').lower() != address:
             return _failed('Transaction does not pay your assigned '
                            'deposit address.')
@@ -275,7 +289,8 @@ def _verify_evm(asset, network, txid, address):
         if (log.get('address') or '').lower() != contract:
             continue
         recipient = '0x' + topics[2][-40:].lower()
-        if recipient != address:
+        sender = '0x' + topics[1][-40:].lower()
+        if recipient != address or sender == address:
             continue
         outputs.append(int(log.get('logIndex') or '0x0', 16))
         total_raw += int(log.get('data') or '0x0', 16)
@@ -337,6 +352,7 @@ def _verify_tron(asset, network, txid, address):
         for index, contract in enumerate(contracts):
             value = ((contract.get('parameter') or {}).get('value') or {})
             if (contract.get('type') == 'TransferContract'
+                    and str(value.get('owner_address') or '').lower() != user_hex
                     and str(value.get('to_address') or '').lower() == user_hex):
                 outputs.append(index)
                 total_sun += int(value.get('amount') or 0)
@@ -364,7 +380,8 @@ def _verify_tron(asset, network, txid, address):
         if str(log.get('address') or '').lower() != contract_hex[2:]:
             continue
         recipient = '41' + topics[2][-40:].lower()
-        if recipient != user_hex:
+        sender = '41' + topics[1][-40:].lower()
+        if recipient != user_hex or sender == user_hex:
             continue
         outputs.append(index)
         total_raw += int(log.get('data') or '0', 16)
@@ -479,6 +496,9 @@ def _verify_xrp(asset, network, txid, address, destination_tag=None):
             reason='Transaction seen, awaiting ledger validation.')
     tx = result.get('tx_json') or result
     meta = result.get('meta') or {}
+    if tx.get('Account') == address:
+        return _failed('Transaction spends from the deposit '
+                       'address (sweep), not a deposit.')
     if tx.get('TransactionType') != 'Payment' \
             or tx.get('Destination') != address:
         return _failed('Transaction does not pay your assigned '
@@ -520,6 +540,13 @@ def _verify_ada(asset, network, txid, address):
         return _transient('Transaction not found yet; it may still be '
                           'propagating.')
     tx = rows[0]
+    for inp in tx.get('inputs') or []:
+        payment_addr = inp.get('payment_addr') or {}
+        if isinstance(payment_addr, dict):
+            payment_addr = payment_addr.get('bech32')
+        if payment_addr == address:
+            return _failed('Transaction spends from the deposit '
+                           'address (sweep), not a deposit.')
     outputs = []
     total_lovelace = 0
     for index, output in enumerate(tx.get('outputs') or []):
@@ -589,3 +616,298 @@ def verify_deposit_tx(asset, network, txid, address, destination_tag=None):
     except Exception as exc:  # malformed API payload etc: fail closed
         return _transient(f'verification error: {exc}')
     return _failed(f'No verifier for {network}.')
+
+
+# ------------------------------------------------------- address scanning
+# Auto-detection: the poller scans each assigned per-user address for
+# incoming transfers so users never type/paste a txid. Scanning only
+# *discovers* candidate txids; every candidate still goes through
+# verify_deposit_tx above before any credit, so a scanner false
+# positive can never credit. API errors are transient (retry next
+# run, never credit). Bounded: recent txs only (``limit``), assigned
+# addresses only, already-known txs skipped by the caller.
+#
+# Native ETH/BNB have no address-history method on a plain JSON-RPC
+# node, so they auto-detect only when an Etherscan-compatible
+# explorer API is configured (DEPOSIT_EXPLORER_API_URL_ERC20 /
+# _BEP20, optional DEPOSIT_EXPLORER_API_KEY_<NETWORK>); otherwise
+# they keep the optional-txid fallback. EVM tokens scan via
+# eth_getLogs Transfer events over a recent block window
+# (DEPOSIT_SCAN_BLOCKS_<NETWORK>, default 10000 ERC20 / 30000 BEP20;
+# the 2-minute cron only needs a window covering cron downtime --
+# older deposits can still be claimed by pasting the txid).
+
+@dataclass
+class ScanResult:
+    outcome: str  # 'ok' | 'transient' | 'unsupported'
+    txids: list = field(default_factory=list)
+    reason: str = ''
+
+
+def _scan_limit(limit):
+    try:
+        return max(1, min(int(limit), 100))
+    except (TypeError, ValueError):
+        return 25
+
+
+def auto_detect_supported(asset, network):
+    """True if deposits to the assigned address are auto-detected."""
+    asset = str(asset or '').strip().upper()
+    network = str(network or '').strip().upper()
+    if (asset, network) not in VERIFIABLE_PAIRS:
+        return False
+    if asset in ('ETH', 'BNB'):
+        return bool(_env(f'DEPOSIT_EXPLORER_API_URL_{network}'))
+    return True
+
+
+AUTO_DETECT_PAIRS = {pair for pair in VERIFIABLE_PAIRS
+                     if pair[0] not in ('ETH', 'BNB')}
+# Pairs that need the optional-txid fallback unless an explorer API
+# is configured (see above).
+FALLBACK_PAIRS = VERIFIABLE_PAIRS - AUTO_DETECT_PAIRS
+
+
+def _scan_esplora(address, limit):
+    base = _env('DEPOSIT_API_URL_BTC', 'https://mempool.space/api').rstrip('/')
+    txs = _http_json(f'{base}/address/{address}/txs')
+    txids = []
+    for tx in (txs or [])[:limit]:
+        # Skip operator sweeps (spending from the deposit address).
+        if any((vin.get('prevout') or {}).get('scriptpubkey_address')
+               == address for vin in tx.get('vin') or []):
+            continue
+        if any(vout.get('scriptpubkey_address') == address
+               and int(vout.get('value') or 0) > 0
+               for vout in tx.get('vout') or []):
+            if tx.get('txid'):
+                txids.append(tx['txid'])
+    return txids
+
+
+def _scan_blockcypher(network, address, limit):
+    chain = {'LTC': 'ltc', 'DOGE': 'doge'}[network]
+    base = _env(f'DEPOSIT_API_URL_{network}',
+                f'https://api.blockcypher.com/v1/{chain}/main').rstrip('/')
+    data = _http_json(f'{base}/addrs/{address}?limit={limit}')
+    txids = []
+    for ref in (data.get('txrefs') or []) + \
+            (data.get('unconfirmed_txrefs') or []):
+        # txrefs list outputs to this address; value>0 = received.
+        if int(ref.get('value') or 0) > 0 and ref.get('tx_hash'):
+            if ref['tx_hash'] not in txids:
+                txids.append(ref['tx_hash'])
+    return txids[:limit]
+
+
+def _scan_evm_token(asset, network, address, limit):
+    default_rpc = ('https://ethereum-rpc.publicnode.com'
+                   if network == 'ERC20'
+                   else 'https://bsc-dataseed.binance.org')
+    url = _env(f'DEPOSIT_RPC_URL_{network}', default_rpc)
+    contract, _decimals = EVM_TOKENS[(asset, network)]
+    try:
+        window = int(_env(f'DEPOSIT_SCAN_BLOCKS_{network}',
+                          '10000' if network == 'ERC20' else '30000'))
+    except ValueError:
+        window = 10000
+    current = int(_rpc(url, 'eth_blockNumber', []), 16)
+    start = max(0, current - max(1, window))
+    recipient_topic = '0x' + '00' * 12 + address.lower().removeprefix('0x')
+    txids = []
+    # Chunk ranges: many public RPCs cap eth_getLogs block spans.
+    chunk = 10000
+    block = start
+    while block <= current and len(txids) < limit:
+        end = min(current, block + chunk - 1)
+        logs = _rpc(url, 'eth_getLogs', [{
+            'fromBlock': hex(block), 'toBlock': hex(end),
+            'address': contract,
+            'topics': [_TRANSFER_TOPIC, None, recipient_topic],
+        }]) or []
+        for log in logs:
+            txid = log.get('transactionHash')
+            topics = log.get('topics') or []
+            sender = ('0x' + topics[1][-40:].lower()
+                      if len(topics) > 1 else '')
+            if txid and sender != address.lower() and txid not in txids:
+                txids.append(txid)
+        block = end + 1
+    return txids[-limit:]
+
+
+def _scan_evm_native_explorer(network, address, limit):
+    base = _env(f'DEPOSIT_EXPLORER_API_URL_{network}').rstrip('/')
+    if not base:
+        return None  # unsupported without an explorer/indexer
+    key = _env(f'DEPOSIT_EXPLORER_API_KEY_{network}')
+    url = (f'{base}?module=account&action=txlist&address={address}'
+           f'&page=1&offset={limit}&sort=desc')
+    if key:
+        url += f'&apikey={key}'
+    data = _http_json(url)
+    txids = []
+    for tx in (data.get('result') or []) if isinstance(data, dict) else []:
+        if not isinstance(tx, dict):
+            continue
+        if (tx.get('to') or '').lower() == address.lower() \
+                and (tx.get('from') or '').lower() != address.lower() \
+                and int(tx.get('value') or 0) > 0 \
+                and tx.get('isError') in (None, '0', 0) \
+                and tx.get('hash'):
+            txids.append(tx['hash'])
+    return txids
+
+
+def _tron_headers():
+    headers = {}
+    api_key = _env('DEPOSIT_TRON_API_KEY')
+    if api_key:
+        headers['TRON-PRO-API-KEY'] = api_key
+    return headers
+
+
+def _scan_tron(asset, address, limit):
+    base = _env('DEPOSIT_API_URL_TRC20',
+                'https://api.trongrid.io').rstrip('/')
+    headers = _tron_headers()
+    txids = []
+    if asset == 'USDT':
+        data = _http_json(
+            f'{base}/v1/accounts/{address}/transactions/trc20'
+            f'?limit={limit}&contract_address={TRON_USDT_CONTRACT}',
+            headers=headers)
+        for tx in (data.get('data') or []) if isinstance(data, dict) else []:
+            token = tx.get('token_info') or {}
+            if tx.get('to') == address and tx.get('from') != address \
+                    and token.get('address') in (None, TRON_USDT_CONTRACT) \
+                    and tx.get('transaction_id'):
+                txids.append(tx['transaction_id'])
+        return txids
+    # Native TRX
+    data = _http_json(
+        f'{base}/v1/accounts/{address}/transactions?limit={limit}',
+        headers=headers)
+    user_hex = _tron_hex_address(address)
+    for tx in (data.get('data') or []) if isinstance(data, dict) else []:
+        contracts = ((tx.get('raw_data') or {}).get('contract') or [])
+        for contract in contracts:
+            value = ((contract.get('parameter') or {}).get('value') or {})
+            if contract.get('type') == 'TransferContract' \
+                    and str(value.get('to_address') or '').lower() == user_hex \
+                    and str(value.get('owner_address') or '').lower() != user_hex \
+                    and int(value.get('amount') or 0) > 0 \
+                    and tx.get('txID'):
+                txids.append(tx['txID'])
+                break
+    return txids
+
+
+def _scan_solana(asset, address, limit):
+    url = _env('DEPOSIT_RPC_URL_SOL',
+               'https://api.mainnet-beta.solana.com')
+    targets = [address]
+    if asset != 'SOL':
+        mint, _decimals = SOLANA_MINTS[asset]
+        accounts = _rpc(url, 'getTokenAccountsByOwner', [
+            address, {'mint': mint}, {'encoding': 'jsonParsed'}]) or {}
+        targets = [entry.get('pubkey')
+                   for entry in accounts.get('value') or []
+                   if entry.get('pubkey')]
+    txids = []
+    for target in targets:
+        signatures = _rpc(url, 'getSignaturesForAddress',
+                          [target, {'limit': limit}]) or []
+        for entry in signatures:
+            if entry.get('err') is None and entry.get('signature') \
+                    and entry['signature'] not in txids:
+                txids.append(entry['signature'])
+    return txids[:limit]
+
+
+def _scan_xrp(address, destination_tag, limit):
+    url = _env('DEPOSIT_RPC_URL_XRP', 'https://xrplcluster.com')
+    result = _rpc(url, 'account_tx', [{
+        'account': address, 'limit': limit,
+        'ledger_index_min': -1, 'ledger_index_max': -1}]) or {}
+    txids = []
+    for entry in result.get('transactions') or []:
+        tx = entry.get('tx_json') or entry.get('tx') or {}
+        meta = entry.get('meta') or {}
+        if tx.get('TransactionType') != 'Payment' \
+                or tx.get('Destination') != address \
+                or tx.get('Account') == address:
+            continue
+        if destination_tag is not None \
+                and tx.get('DestinationTag') != destination_tag:
+            continue
+        if meta.get('TransactionResult') not in (None, 'tesSUCCESS'):
+            continue
+        txid = tx.get('hash') or entry.get('hash')
+        if txid:
+            txids.append(txid)
+    return txids
+
+
+def _scan_ada(address, limit):
+    base = _env('DEPOSIT_API_URL_ADA',
+                'https://api.koios.rest/api/v1').rstrip('/')
+    rows = _http_json(f'{base}/address_txs', {'_addresses': [address]})
+    txids = []
+    for row in rows or []:
+        txid = row.get('tx_hash') if isinstance(row, dict) else None
+        if txid and txid not in txids:
+            txids.append(txid)
+    # Koios returns oldest-first; keep the most recent ``limit``.
+    # The verifier rejects spends/sweeps and non-paying txs.
+    return txids[-limit:]
+
+
+def scan_address_txs(asset, network, address, destination_tag=None,
+                     limit=25):
+    """Discover recent txids paying ``address``. Never raises for
+    API problems; candidates still require verify_deposit_tx."""
+    asset = str(asset or '').strip().upper()
+    network = str(network or '').strip().upper()
+    limit = _scan_limit(limit)
+    if (asset, network) not in VERIFIABLE_PAIRS or not address:
+        return ScanResult(outcome='unsupported',
+                          reason=f'No scanner for {asset} on {network}.')
+    try:
+        if network == 'BTC':
+            txids = _scan_esplora(address, limit)
+        elif network in ('LTC', 'DOGE'):
+            txids = _scan_blockcypher(network, address, limit)
+        elif network in ('ERC20', 'BEP20'):
+            if asset in ('ETH', 'BNB'):
+                txids = _scan_evm_native_explorer(network, address, limit)
+                if txids is None:
+                    return ScanResult(
+                        outcome='unsupported',
+                        reason=f'{asset} auto-detection needs an '
+                               'explorer API '
+                               f'(DEPOSIT_EXPLORER_API_URL_{network}); '
+                               'optional txid submission remains.')
+            else:
+                txids = _scan_evm_token(asset, network, address, limit)
+        elif network == 'TRC20':
+            txids = _scan_tron(asset, address, limit)
+        elif network == 'SOL':
+            txids = _scan_solana(asset, address, limit)
+        elif network == 'XRP':
+            txids = _scan_xrp(address, destination_tag, limit)
+        elif network == 'ADA':
+            txids = _scan_ada(address, limit)
+        else:
+            return ScanResult(outcome='unsupported',
+                              reason=f'No scanner for {network}.')
+    except _Transient as exc:
+        return ScanResult(outcome='transient', reason=str(exc))
+    except Exception as exc:  # malformed payload etc: fail closed
+        return ScanResult(outcome='transient',
+                          reason=f'scan error: {exc}')
+    # Only well-formed txids become candidates.
+    txids = [t for t in dict.fromkeys(txids)
+             if not validate_txid(network, t)]
+    return ScanResult(outcome='ok', txids=txids)

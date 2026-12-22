@@ -71,3 +71,43 @@ mint (see `EVM_TOKENS` / `SOLANA_MINTS` / `TRON_USDT_CONTRACT` in
 - Deploy: `manage.py migrate` (payments 0007), then
   `sql/10-deposit-verification.sql`, set xpub env / load pool,
   restart, add the poller cron.
+
+## Auto-detection (users never type a txid)
+
+The poller scans every assigned per-user address for incoming
+transfers and creates the deposit record itself; the candidate tx
+then goes through the same verification/crediting flow above
+(pending until ≥ 3 confirmations, on-chain amount only,
+fail-closed, idempotent — rescanning never duplicates or
+double-credits). The txid field in the UI is optional/advanced
+("paste to speed up detection"); amount is optional and ignored
+for crediting.
+
+| Pair | Auto-detect source |
+|---|---|
+| BTC | Esplora `GET /address/<addr>/txs` |
+| LTC, DOGE | BlockCypher `GET /addrs/<addr>` txrefs |
+| USDT/USDC/PYUSD/LINK/SHIB (ERC20), USDT/USDC (BEP20) | `eth_getLogs` Transfer events to the address over a recent block window (`DEPOSIT_SCAN_BLOCKS_ERC20`=10000, `_BEP20`=30000) |
+| TRX, USDT (TRC20) | TronGrid account transactions / TRC20 transfers |
+| SOL, USDT/USDC/PYUSD (SOL) | `getSignaturesForAddress` (owner + token accounts) |
+| XRP | `account_tx`, filtered by destination + tag |
+| ADA | Koios `address_txs` |
+| ETH (ERC20), BNB (BEP20) | **Fallback only by default** — plain JSON-RPC has no address history. Set `DEPOSIT_EXPLORER_API_URL_ERC20` / `_BEP20` (Etherscan-compatible `txlist`, optional `DEPOSIT_EXPLORER_API_KEY_<NETWORK>`) to enable auto-detection; until then users paste the txid (optional-amount path) |
+
+Notes / cost bounds:
+
+- Operator sweeps (txs spending *from* a deposit address) are
+  ignored by scanners and rejected by verifiers, so sweep change
+  can never credit as a new deposit.
+- Each run scans at most 500 assigned addresses × 25 recent txs
+  (`--scan-address-limit` / `--scan-tx-limit`); already-known txs
+  are skipped without an API verify call. API errors skip that
+  address until the next run and never credit.
+- Cron: every ~2 minutes is plenty (confirmation-bound anyway):
+  `*/2 * * * * cd /path/to/django_backend && python manage.py verify_pending_deposits`
+  (scans first, then re-verifies pending; `--no-scan` for
+  verify-only). Keep downtime shorter than the EVM scan window,
+  or older token deposits need the paste-txid fallback.
+- A deposit that arrives before its address row exists, or older
+  than the scan window/limit, is still claimable via the optional
+  paste-txid path.

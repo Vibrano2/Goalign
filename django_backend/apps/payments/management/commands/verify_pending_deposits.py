@@ -1,21 +1,37 @@
-"""Poller: re-verify pending deposits, credit at >= 3 confirmations.
+"""Poller: auto-detect deposits, re-verify pending, credit at >= 3.
 
-Cron-ready, idempotent. Example (every 2 minutes):
+Users do not submit txids for auto-detected pairs: each run first
+scans assigned per-user addresses for incoming transfers, then
+re-verifies pending deposits. Cron-ready and idempotent; rescanning
+never duplicates or double-credits. Example (every 2 minutes):
     */2 * * * * cd /path/to/django_backend && python manage.py verify_pending_deposits
 """
 from django.core.management.base import BaseCommand
 
-from apps.payments.manual_deposits import verify_and_maybe_credit
+from apps.payments.manual_deposits import (
+    scan_deposit_addresses, verify_and_maybe_credit)
 from apps.payments.models import ManualDeposit
 
 
 class Command(BaseCommand):
-    help = 'Re-verify pending deposits on-chain; credit confirmed ones.'
+    help = ('Auto-detect deposits to assigned addresses, re-verify '
+            'pending deposits on-chain, credit confirmed ones.')
 
     def add_arguments(self, parser):
         parser.add_argument('--limit', type=int, default=100)
+        parser.add_argument('--no-scan', action='store_true',
+                            help='Only re-verify pending deposits.')
+        parser.add_argument('--scan-address-limit', type=int,
+                            default=500)
+        parser.add_argument('--scan-tx-limit', type=int, default=25)
 
     def handle(self, *args, **options):
+        if not options['no_scan']:
+            stats = scan_deposit_addresses(
+                limit_addresses=options['scan_address_limit'],
+                tx_limit=options['scan_tx_limit'])
+            self.stdout.write('scan ' + ' '.join(
+                f'{key}={value}' for key, value in stats.items()))
         pending = (ManualDeposit.objects
                    .filter(status='pending', credited=False)
                    .exclude(verification_status='failed')

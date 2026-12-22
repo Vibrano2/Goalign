@@ -44,6 +44,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const handleCopyAddress = async (addr) => {
     try {
@@ -52,6 +53,15 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
       setTimeout(() => setCopied(false), 2000);
     } catch {
       setError('Could not copy address. Please select and copy it manually.');
+    }
+  };
+
+  const handlePasteTxid = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) setTxReference(text.replace(/\s+/g, ''));
+    } catch {
+      setError('Could not read the clipboard. Long-press the field and tap Paste instead.');
     }
   };
 
@@ -87,12 +97,12 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
     e.preventDefault();
     setError('');
     setMessage('');
-    if (!amount || Number(amount) <= 0) {
-      setError('Enter a valid deposit amount.');
+    if (amount && Number(amount) <= 0) {
+      setError('Amount must be greater than zero, or leave it blank.');
       return;
     }
     if (!txReference.trim()) {
-      setError('Enter your transaction hash or payment reference.');
+      setError('Paste the transaction ID from your wallet, or just wait — deposits to your address are detected automatically.');
       return;
     }
     setSubmitting(true);
@@ -107,8 +117,8 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
         body: JSON.stringify({
           asset,
           network,
-          amount,
-          tx_reference: txReference.trim(),
+          ...(amount ? { amount } : {}),
+          tx_reference: txReference.replace(/\s+/g, ''),
           proof_note: proofNote.trim(),
         }),
       });
@@ -142,7 +152,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
         Deposit Crypto
       </h3>
       <p className="text-xs text-secondary mb-4">
-        Send funds to your unique deposit address below, then submit your transaction hash. Deposits credit automatically after on-chain verification (3 confirmations) for the amount actually received.
+        Send funds to your unique deposit address below — that's it. Your deposit is detected automatically and credited after 3 confirmations, for the amount actually received. No transaction ID needed.
       </p>
 
       {activeChannel ? (
@@ -165,6 +175,15 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
               </button>
             </div>
             <div className="text-secondary mt-1">{activeChannel.note}</div>
+            {activeChannel.auto_detect ? (
+              <div className="text-emerald-700 font-medium mt-1">
+                Auto-detection on: send to this address and watch Deposit History below — pending until 3 confirmations, then credited.
+              </div>
+            ) : (
+              <div className="text-amber-700 font-medium mt-1">
+                Auto-detection isn't available for {asset} yet: after sending, paste the transaction ID under “Already sent?” below.
+              </div>
+            )}
           </div>
         </div>
       ) : (
@@ -223,63 +242,94 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
           </select>
         </div>
 
-        <div>
-          <label className="block text-xs font-medium text-secondary mb-1">Amount</label>
-          <input
-            type="number"
-            step="any"
-            min="0"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            placeholder="e.g. 100"
-            className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm text-primary"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-secondary mb-1">
-            Transaction Hash / Reference
-          </label>
-          <input
-            type="text"
-            value={txReference}
-            onChange={(e) => setTxReference(e.target.value)}
-            placeholder="Paste tx hash or receipt ref"
-            className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm text-primary"
-          />
-        </div>
-
         <div className="md:col-span-2">
-          <label className="block text-xs font-medium text-secondary mb-1">
-            Note (optional)
-          </label>
-          <input
-            type="text"
-            value={proofNote}
-            onChange={(e) => setProofNote(e.target.value)}
-            placeholder="Sender wallet address or note (optional)"
-            className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm text-primary"
-          />
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="text-xs font-semibold text-primary underline"
+          >
+            {showAdvanced ? 'Hide' : 'Already sent? Paste transaction ID to speed up detection (optional)'}
+          </button>
+          <p className="text-xs text-secondary mt-1">
+            You don't need this — deposits are detected automatically. If you use it, copy the ID from your wallet; never type it by hand.
+          </p>
         </div>
 
+        {showAdvanced && (
+          <>
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium text-secondary mb-1">
+                Transaction ID (optional)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={txReference}
+                  onChange={(e) => setTxReference(e.target.value)}
+                  placeholder="Paste from your wallet"
+                  autoComplete="off"
+                  className="flex-1 min-w-0 border border-gray-200 rounded-lg px-3 py-2 text-sm text-primary"
+                />
+                <button
+                  type="button"
+                  onClick={handlePasteTxid}
+                  className="shrink-0 bg-primary text-white px-3 py-2 rounded-lg text-sm font-semibold hover:opacity-90 transition"
+                >
+                  Paste
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-secondary mb-1">Amount sent (optional)</label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="Optional — we read it from the blockchain"
+                className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm text-primary"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-secondary mb-1">
+                Note (optional)
+              </label>
+              <input
+                type="text"
+                value={proofNote}
+                onChange={(e) => setProofNote(e.target.value)}
+                placeholder="Sender wallet address or note (optional)"
+                className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm text-primary"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <button
+                type="submit"
+                disabled={submitting || !activeChannel}
+                className="bg-primary text-white px-5 py-2.5 rounded-lg text-sm font-semibold hover:opacity-90 disabled:opacity-50"
+              >
+                {submitting ? 'Checking...' : !activeChannel ? 'Coming Soon' : 'Check this transaction'}
+              </button>
+            </div>
+          </>
+        )}
         {error && (
           <div className="md:col-span-2 text-xs text-red-600 font-medium">{error}</div>
         )}
         {message && (
           <div className="md:col-span-2 text-xs text-emerald-700 font-medium">{message}</div>
         )}
-
-        <div className="md:col-span-2">
-          <button
-            type="submit"
-            disabled={submitting || !activeChannel}
-            className="bg-primary text-white px-5 py-2.5 rounded-lg text-sm font-semibold hover:opacity-90 disabled:opacity-50"
-          >
-            {submitting ? 'Submitting...' : !activeChannel ? 'Coming Soon' : 'Confirm Deposit'}
-          </button>
-        </div>
       </form>
 
+      {deposits.length === 0 && (
+        <p className="mt-4 text-xs text-secondary">
+          No deposits yet. Send to your address above and it will appear here automatically as pending, then credited after 3 confirmations.
+        </p>
+      )}
       {deposits.length > 0 && (
         <div className="mt-6">
           <h4 className="text-sm font-bold text-primary mb-2">Deposit History</h4>
@@ -300,7 +350,11 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
                     <td className="py-2 pr-3 font-semibold text-primary">{d.asset}</td>
                     <td className="py-2 pr-3 text-secondary">{d.network}</td>
                     <td className="py-2 pr-3 font-mono text-primary">
-                      {Number(d.amount).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 8 })}
+                      {d.verified_amount || d.onchain_amount
+                        ? Number(d.verified_amount || d.onchain_amount).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 8 })
+                        : Number(d.amount) > 0
+                          ? Number(d.amount).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 8 })
+                          : 'detecting…'}
                     </td>
                     <td className="py-2 pr-3 font-mono text-secondary truncate max-w-[160px]" title={d.tx_reference}>
                       {d.tx_reference}
