@@ -19,25 +19,30 @@ from apps.authentication.models import GoalignAccount
 
 
 class ManualDeposit(models.Model):
-    """User-submitted deposit awaiting manual admin verification.
+    """User-submitted deposit, verified server-side on-chain.
 
-    There is no on-chain verification integration: the control is
-    (a) `tx_reference_normalized` uniqueness, so one on-chain transfer
-    can be claimed at most once across all accounts, and (b) the admin
-    entering the `verified_amount` they confirmed on an explorer
-    (capped at the user-claimed `amount`) before approval credits it.
-    `destination_address` snapshots the platform address the user was
-    shown, so later address rotation cannot rewrite history.
+    The user submits a txid; ``apps.payments.verification`` confirms
+    the transaction exists, pays the address assigned to that user,
+    and extracts the on-chain amount + output index. Credit happens
+    only at >= 3 confirmations, only for the on-chain amount (never
+    the typed ``amount``), atomically under a row lock, exactly once.
+    Admins can reject or trigger re-verification; they can no longer
+    credit by typing an amount.
 
-    When an admin approves, `credited` flips from False -> True exactly
-    once under a row lock inside a DB transaction, crediting the user's
-    spot balance via the internal ledger.
+    ``destination_address`` snapshots the user's assigned address at
+    submission time, so later rotation cannot rewrite history.
     """
 
     STATUSES = [
         ('pending', 'Pending'),
         ('approved', 'Approved'),
         ('rejected', 'Rejected'),
+    ]
+    VERIFICATION_STATUSES = [
+        ('unverified', 'Unverified'),
+        ('pending_confirmation', 'Pending confirmation'),
+        ('verified', 'Verified'),
+        ('failed', 'Verification failed'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -47,21 +52,40 @@ class ManualDeposit(models.Model):
     )
     asset = models.CharField(max_length=20, default='USDT')
     network = models.CharField(max_length=50, default='TRC20')
-    # User-claimed amount. Never credited as-is: approval credits
-    # `verified_amount`, entered by the reviewing admin.
+    # User-claimed (typed) amount. NEVER credited: crediting uses
+    # `onchain_amount` extracted from the transaction itself.
     amount = models.DecimalField(max_digits=30, decimal_places=8)
+    # Amount actually credited (on-chain amount floored to 8dp, the
+    # ledger precision). Null until credited.
     verified_amount = models.DecimalField(
         max_digits=30, decimal_places=8, null=True, blank=True)
+    # On-chain amount paid to the user's address, full precision.
+    onchain_amount = models.DecimalField(
+        max_digits=40, decimal_places=18, null=True, blank=True)
+    # Index of the paying output (vout / log index / instruction
+    # account index). Null until the tx is seen paying the user.
+    output_index = models.IntegerField(null=True, blank=True)
+    # All paying output indexes when a tx pays the user more than
+    # once (amounts are summed; every index is claim-locked).
+    output_indexes = models.JSONField(default=list, blank=True)
+    confirmations = models.IntegerField(default=0)
+    verification_status = models.CharField(
+        max_length=30, choices=VERIFICATION_STATUSES,
+        default='unverified')
+    verification_reason = models.TextField(blank=True, default='')
+    verified_at = models.DateTimeField(null=True, blank=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
     tx_reference = models.CharField(max_length=255)
-    # Canonical tx_reference (see validation.normalize_tx_reference);
-    # unique so the same transfer cannot be replayed by any account.
-    # Nullable only for pre-hardening rows whose reference duplicates
-    # an earlier claim (see migration 0005).
+    # Canonical tx_reference (see validation.normalize_tx_reference).
+    # Uniqueness is per (network, tx, output_index) -- see Meta -- so
+    # one output can be claimed at most once, while different outputs
+    # of the same tx paying different users can each be claimed.
     tx_reference_normalized = models.CharField(
-        max_length=255, null=True, blank=True, unique=True)
-    # Platform deposit address shown to the user at submission time.
+        max_length=255, null=True, blank=True)
+    # The user's assigned deposit address at submission time.
     destination_address = models.CharField(
         max_length=255, blank=True, default='')
+    destination_tag = models.BigIntegerField(null=True, blank=True)
     proof_note = models.TextField(blank=True, default='')
     status = models.CharField(max_length=20, choices=STATUSES, default='pending')
     admin_note = models.TextField(blank=True, default='')
@@ -76,14 +100,118 @@ class ManualDeposit(models.Model):
         indexes = [
             models.Index(fields=['account', '-created_at']),
             models.Index(fields=['status', '-created_at']),
+            models.Index(fields=['network', 'tx_reference_normalized']),
+        ]
+        constraints = [
+            # One on-chain output can be claimed at most once, by
+            # anyone. Partial: unverified rows (output unknown yet)
+            # do not collide; the constraint bites the moment
+            # verification assigns an output index.
+            models.UniqueConstraint(
+                fields=['network', 'tx_reference_normalized',
+                        'output_index'],
+                condition=models.Q(output_index__isnull=False),
+                name='uniq_deposit_network_tx_output',
+            ),
         ]
 
     def __str__(self):
         return f'manual {self.asset} {self.amount} {self.status}'
 
 
+class UserDepositAddress(models.Model):
+    """Unique deposit address assigned to one user for one pair.
+
+    Derived watch-only from an operator xpub (``source='hd'``,
+    derivation index = account id) or claimed from the admin
+    provisioned pool (``source='pool'``) for chains without HD
+    derivation here (SOL/ADA/XRP). No private key material exists
+    in this table or anywhere in the app. Token rows on one network
+    intentionally share the user's network address (e.g. ETH and
+    USDT-ERC20); the verifier distinguishes by token contract.
+    """
+
+    SOURCES = [('hd', 'HD derived (watch-only)'),
+               ('pool', 'Admin-provisioned pool')]
+
+    id = models.BigAutoField(primary_key=True)
+    account = models.ForeignKey(
+        GoalignAccount, on_delete=models.RESTRICT, db_constraint=False,
+        related_name='deposit_addresses',
+    )
+    asset = models.CharField(max_length=20)
+    network = models.CharField(max_length=50)
+    address = models.CharField(max_length=255)
+    destination_tag = models.BigIntegerField(null=True, blank=True)
+    source = models.CharField(max_length=10, choices=SOURCES)
+    derivation_index = models.BigIntegerField(null=True, blank=True)
+    derivation_path = models.CharField(max_length=50, blank=True,
+                                       default='')
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'user_deposit_addresses'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['account', 'asset', 'network'],
+                name='uniq_user_deposit_address_pair'),
+            models.UniqueConstraint(
+                fields=['asset', 'network', 'address'],
+                name='uniq_deposit_address_per_pair'),
+        ]
+        indexes = [models.Index(fields=['network', 'address'])]
+
+    def __str__(self):
+        return f'{self.asset} ({self.network}) for account {self.account_id}'
+
+
+class DepositAddressPool(models.Model):
+    """Admin-provisioned unique addresses awaiting assignment.
+
+    For chains where watch-only HD derivation is not implemented
+    (SOL, ADA, XRP), the operator generates addresses in their own
+    wallet, loads them here (address only, never keys), and each is
+    assigned to exactly one user. When the pool is empty, deposits
+    for that pair fail closed.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    asset = models.CharField(max_length=20)
+    network = models.CharField(max_length=50)
+    address = models.CharField(max_length=255)
+    destination_tag = models.BigIntegerField(null=True, blank=True)
+    assigned_account = models.ForeignKey(
+        GoalignAccount, on_delete=models.RESTRICT, db_constraint=False,
+        null=True, blank=True, related_name='pool_deposit_addresses',
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'deposit_address_pool'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['asset', 'network', 'address'],
+                name='uniq_pool_address_per_pair'),
+        ]
+        indexes = [models.Index(
+            fields=['asset', 'network', 'assigned_account'])]
+
+    def __str__(self):
+        return f'pool {self.asset} ({self.network})'
+
+
 class DepositAddressConfig(models.Model):
-    """Admin-managed deposit wallet addresses shown to users."""
+    """Legacy shared platform deposit address (pre-verification).
+
+    No longer used for new deposits: a shared address cannot
+    attribute a payment to a user. Retained so historical rows and
+    the admin screen keep working; new deposits require a
+    per-user ``UserDepositAddress`` and fail closed without one.
+    """
 
     id = models.BigAutoField(primary_key=True)
     asset = models.CharField(max_length=20)

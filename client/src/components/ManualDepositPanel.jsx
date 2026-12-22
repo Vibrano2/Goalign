@@ -116,7 +116,14 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
       if (!res.ok) {
         setError(data.error || 'Could not submit deposit.');
       } else {
-        setMessage('Deposit submitted! Your balance will be credited soon');
+        const dep = data.deposit || {};
+        if (dep.credited) {
+          setMessage(`Deposit verified on-chain and credited: ${dep.verified_amount} ${dep.asset}.`);
+        } else if (dep.verification_status === 'failed') {
+          setError(`Deposit could not be verified: ${dep.verification_reason || 'transaction does not pay your address.'}`);
+        } else {
+          setMessage(`Deposit pending on-chain verification (${dep.confirmations ?? 0}/${dep.required_confirmations ?? 3} confirmations). It credits automatically once confirmed.`);
+        }
         setAmount('');
         setTxReference('');
         setProofNote('');
@@ -135,7 +142,7 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
         Deposit Crypto
       </h3>
       <p className="text-xs text-secondary mb-4">
-        Send funds to the deposit address below, then submit your transaction hash to complete your deposit.
+        Send funds to your unique deposit address below, then submit your transaction hash. Deposits credit automatically after on-chain verification (3 confirmations) for the amount actually received.
       </p>
 
       {activeChannel ? (
@@ -303,13 +310,21 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
                         className={`px-2 py-0.5 rounded font-semibold uppercase ${
                           d.status === 'approved'
                             ? 'bg-emerald-100 text-emerald-700'
-                            : d.status === 'rejected'
+                            : d.status === 'rejected' || d.verification_status === 'failed'
                               ? 'bg-red-100 text-red-700'
                               : 'bg-amber-100 text-amber-700'
                         }`}
+                        title={d.verification_reason || ''}
                       >
-                        {d.status}
+                        {d.status === 'approved'
+                          ? 'credited'
+                          : d.verification_status === 'failed'
+                            ? 'verification failed'
+                            : `pending ${d.confirmations ?? 0}/${d.required_confirmations ?? 3}`}
                       </span>
+                      {d.verification_status === 'failed' && d.verification_reason && (
+                        <div className="text-red-600 mt-1 max-w-[220px]">{d.verification_reason}</div>
+                      )}
                     </td>
                   </tr>
                 ))}

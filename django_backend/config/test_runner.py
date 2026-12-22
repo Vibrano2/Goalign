@@ -22,5 +22,7 @@ class PostgresFinancialTestRunner(DiscoverRunner):
                 cursor.execute(f.read())
             with open(os.path.join(sql_dir, '09-ivorypay-removal.sql'), 'r') as f:
                 cursor.execute(f.read())
+            with open(os.path.join(sql_dir, '10-deposit-verification.sql'), 'r') as f:
+                cursor.execute(f.read())
 
         return old_config

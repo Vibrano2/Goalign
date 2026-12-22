@@ -1,0 +1,73 @@
+# Deposit verification
+
+Deposits credit **only** after server-side on-chain verification:
+the transaction exists, pays the address assigned to that user, and
+has **≥ 3 confirmations**. The credited amount is the on-chain
+output amount, never the amount the user typed. Admins cannot
+credit by typing an amount; they can reject or trigger
+re-verification. Anything unverifiable fails closed (no credit).
+
+## Per-user addresses — what the operator must configure
+
+No private keys, seeds or mnemonics ever go in app code, DB or env.
+Watch-only extended **public** keys only.
+
+| Network | Assets | Address route | Operator config |
+|---|---|---|---|
+| BTC | BTC | HD (zpub→bc1q, xpub→1…) | `DEPOSIT_XPUB_BTC` |
+| LTC | LTC | HD (ltc1 / L…) | `DEPOSIT_XPUB_LTC` |
+| DOGE | DOGE | HD (D…) | `DEPOSIT_XPUB_DOGE` |
+| ERC20 | ETH, USDT, USDC, PYUSD, LINK, SHIB | HD (one address per user) | `DEPOSIT_XPUB_ERC20` |
+| BEP20 | BNB, USDT, USDC | HD | `DEPOSIT_XPUB_BEP20` |
+| TRC20 | TRX, USDT | HD | `DEPOSIT_XPUB_TRC20` |
+| SOL | SOL, USDT, USDC, PYUSD | Address pool | load `deposit_address_pool` rows |
+| XRP | XRP | Address pool (+ optional destination tag) | load pool rows |
+| ADA | ADA | Address pool | load pool rows |
+
+- HD derivation index = account id (`m/<account_id>` under the
+  account-level xpub). Export the account xpub/zpub from your
+  wallet (e.g. Sparrow/Electrum "account extended public key").
+  Optional `DEPOSIT_ADDRESS_TYPE_<NETWORK>=p2wpkh|p2pkh`.
+- Pool: generate addresses in your own wallet, insert **addresses
+  only** into `deposit_address_pool (asset, network, address,
+  destination_tag)`. Each is assigned to exactly one user; when the
+  pool runs dry, deposits for that pair stop (fail closed).
+- Until a route is configured for a pair, its deposits are
+  disabled and the UI shows no channel. The old shared
+  `deposit_address_configs` addresses are **not** used anymore.
+
+You sweep deposit addresses to cold storage yourself with the
+wallet that holds the keys; the app can never spend.
+
+## Verifier endpoints (env-overridable, testnet for staging)
+
+| Network | Default | Override |
+|---|---|---|
+| BTC | `https://mempool.space/api` | `DEPOSIT_API_URL_BTC` (testnet: `https://mempool.space/testnet/api` + tpub/vpub) |
+| LTC/DOGE | BlockCypher | `DEPOSIT_API_URL_LTC` / `_DOGE` |
+| ERC20 | publicnode RPC | `DEPOSIT_RPC_URL_ERC20` |
+| BEP20 | Binance dataseed RPC | `DEPOSIT_RPC_URL_BEP20` |
+| TRC20 | TronGrid | `DEPOSIT_API_URL_TRC20`, optional `DEPOSIT_TRON_API_KEY` |
+| SOL | Solana mainnet RPC | `DEPOSIT_RPC_URL_SOL` (devnet for staging) |
+| XRP | xrplcluster | `DEPOSIT_RPC_URL_XRP` |
+| ADA | Koios | `DEPOSIT_API_URL_ADA` |
+
+Other knobs: `DEPOSIT_REQUIRED_CONFIRMATIONS` (3),
+`DEPOSIT_VERIFY_TIMEOUT_SECONDS` (10),
+`DEPOSIT_VERIFY_GRACE_HOURS` (72 — unverifiable submissions are
+marked failed after this; API-down deposits stay pending meanwhile).
+
+Token deposits only count transfers of the exact known contract /
+mint (see `EVM_TOKENS` / `SOLANA_MINTS` / `TRON_USDT_CONTRACT` in
+`apps/payments/verification.py`); look-alike tokens fail.
+
+## Operations
+
+- Poller (cron, every ~2 min):
+  `python manage.py verify_pending_deposits`
+- Read-only audit of past deposits + related withdrawals:
+  `python manage.py audit_deposit_verification [--json]`
+  (never changes balances; review before any manual correction)
+- Deploy: `manage.py migrate` (payments 0007), then
+  `sql/10-deposit-verification.sql`, set xpub env / load pool,
+  restart, add the poller cron.

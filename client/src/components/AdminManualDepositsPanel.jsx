@@ -133,19 +133,12 @@ export default function AdminManualDepositsPanel() {
 
   const handleAction = async (deposit, action) => {
     const id = deposit.id;
-    let verifiedAmount;
-    if (action === 'approve') {
-      // The claimed amount is never credited as-is: the admin enters
-      // the amount confirmed on-chain (explorer link in the table).
-      verifiedAmount = window.prompt(
-        `Verified amount received at the deposit address (${deposit.asset}), confirmed on-chain. Claimed: ${deposit.amount}. Cannot exceed claimed.`,
-        deposit.amount
-      );
-      if (verifiedAmount === null || !verifiedAmount.trim()) return;
-    }
+    // No manual crediting: 'approve' triggers on-chain
+    // re-verification; credit happens only for the verified
+    // on-chain amount at >= 3 confirmations.
     const note = window.prompt(
       action === 'approve'
-        ? 'Optional approval note:'
+        ? 'Re-verify this deposit on-chain? Optional note:'
         : 'Reason for rejection:'
     );
     if (note === null) return;
@@ -160,7 +153,7 @@ export default function AdminManualDepositsPanel() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${getAccessToken()}`,
           },
-          body: JSON.stringify({ admin_note: note, verified_amount: verifiedAmount?.trim(), totp_code: totpCode.trim() || undefined }),
+          body: JSON.stringify({ admin_note: note, totp_code: totpCode.trim() || undefined }),
         }
       );
       const data = await res.json();
@@ -181,9 +174,9 @@ export default function AdminManualDepositsPanel() {
     <div className="bg-[#0D152D] border border-slate-800 rounded-2xl p-6 text-white mt-6">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div>
-          <h3 className="text-lg font-bold">Manual Deposit Approvals</h3>
+          <h3 className="text-lg font-bold">Deposit Verification</h3>
           <p className="text-xs text-slate-400">
-            Verify transaction hashes or bank receipts before crediting user balances.
+            Deposits credit automatically after on-chain verification (3 confirmations to the user's unique address). Re-verify triggers a fresh check; manual amount approval is disabled.
           </p>
         </div>
         <div className="flex gap-2 text-xs">
@@ -292,9 +285,12 @@ export default function AdminManualDepositsPanel() {
                   </td>
                   <td className="py-3 pr-3 font-mono font-bold">
                     {d.amount}
-                    {d.verified_amount && (
-                      <div className="text-emerald-300 font-normal">verified: {d.verified_amount}</div>
+                    {d.onchain_amount && (
+                      <div className="text-emerald-300 font-normal">on-chain: {d.onchain_amount}</div>
                     )}
+                    <div className="text-slate-400 font-normal">
+                      {d.verification_status} · {d.confirmations ?? 0}/{d.required_confirmations ?? 3} conf
+                    </div>
                   </td>
                   <td className="py-3 pr-3 text-slate-300 max-w-[320px]">
                     <div className="font-mono break-all">{d.tx_reference}</div>
@@ -319,7 +315,7 @@ export default function AdminManualDepositsPanel() {
                           onClick={() => handleAction(d, 'approve')}
                           className="px-3 py-1 rounded bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 disabled:opacity-50"
                         >
-                          Approve
+                          Re-verify
                         </button>
                         <button
                           disabled={actingId === d.id}

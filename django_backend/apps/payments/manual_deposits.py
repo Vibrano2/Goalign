@@ -1,24 +1,19 @@
-"""Manual deposit submission and admin validation service.
+"""Deposit submission + on-chain verification + crediting service.
 
-Security model (audit v2 H4/H5/M4): there is NO on-chain verification
-integration. The controls are:
+Security model: a deposit credits ONLY when server-side verification
+(``apps.payments.verification``) proves the transaction exists, pays
+the address assigned to that user, and has >= 3 confirmations. The
+credited amount is the on-chain output amount, never the typed
+amount. Admins cannot credit by typing an amount; they can reject a
+deposit or trigger re-verification.
 
-1. Asset/network must be an allowlisted pair with an active deposit
-   channel; the channel address is snapshotted onto the record.
-2. `tx_reference` must be a well-formed hash for the network and is
-   unique in normalized form across all accounts, so one transfer
-   cannot be claimed twice (by the same or different users, at any
-   amount).
-3. Approval credits only the admin-entered `verified_amount` (what
-   the admin confirmed on an explorer, capped at the claimed amount),
-   never the user-claimed amount as-is. The admin who submitted a
-   deposit cannot approve it themselves.
-4. Per-account pending cap + hourly submission cap bound flooding.
-
-Admins must check the explorer link, destination address and amount
-before approving; the audit log records claimed vs verified amounts.
+Fail-closed everywhere: no assigned address, no verifier for the
+pair, API down, wrong recipient, block-hash-as-txid, or < 3
+confirmations all mean no credit.
 """
+import os
 from datetime import timedelta
+from decimal import ROUND_DOWN, Decimal
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -27,6 +22,7 @@ from apps.audit.services import record_admin_action
 from apps.authentication.models import GoalignAccount
 from apps.ledger.services import post_ledger_transaction
 
+from .addresses import deposit_pair_available, get_or_assign_address
 from .models import DepositAddressConfig, ManualDeposit
 from .validation import (
     ASSET_NETWORKS,
@@ -38,6 +34,7 @@ from .validation import (
     parse_amount,
     validate_txid,
 )
+from .verification import REQUIRED_CONFIRMATIONS, verify_deposit_tx
 
 __all__ = [
     'ASSET_NETWORKS', 'SUPPORTED_ASSETS', 'SUPPORTED_NETWORKS',
@@ -45,6 +42,7 @@ __all__ = [
     'get_deposit_channels', 'get_all_deposit_channels',
     'serialize_manual_deposit', 'create_manual_deposit',
     'approve_manual_deposit', 'reject_manual_deposit',
+    'verify_and_maybe_credit', 'credit_verified_deposit',
 ]
 
 ASSET_OPTIONS = [
@@ -66,33 +64,64 @@ MAX_PENDING_PER_ACCOUNT = 5
 MAX_SUBMISSIONS_PER_HOUR = 10
 MAX_PROOF_NOTE_LENGTH = 1000
 MAX_ADMIN_NOTE_LENGTH = 1000
+_EIGHT_DP = Decimal('0.00000001')
 
 
-def _serialize_channel(row):
-    return {
-        'id': row.id,
-        'asset': row.asset,
-        'network': row.network,
-        'label': row.label or f'{row.asset} ({row.network})',
-        'address': row.address,
-        'note': row.note,
-        'is_active': row.is_active,
-    }
+def _grace_hours():
+    try:
+        return max(1, int(os.environ.get(
+            'DEPOSIT_VERIFY_GRACE_HOURS', '72')))
+    except ValueError:
+        return 72
 
 
-def get_deposit_channels():
-    """Active channels shown to users."""
-    rows = DepositAddressConfig.objects.filter(is_active=True).order_by('asset', 'network')
-    return [_serialize_channel(r) for r in rows]
+def get_deposit_channels(account=None):
+    """Deposit channels for a user: their unique address per pair.
+
+    Only pairs with a verifier AND an address route (xpub or pool)
+    are listed as available. Without an account (legacy callers)
+    no addresses are exposed.
+    """
+    channels = []
+    for asset, networks in sorted(ASSET_NETWORKS.items()):
+        for network in sorted(networks):
+            if not deposit_pair_available(asset, network):
+                continue
+            address = None
+            destination_tag = None
+            if account is not None:
+                row = get_or_assign_address(account, asset, network)
+                if row is None:
+                    continue
+                address = row.address
+                destination_tag = row.destination_tag
+            channels.append({
+                'id': f'{asset}-{network}',
+                'asset': asset,
+                'network': network,
+                'label': f'{asset} ({network})',
+                'address': address,
+                'destination_tag': destination_tag,
+                'note': 'Your unique deposit address. Send only '
+                        f'{asset} on {network} to it.',
+                'is_active': True,
+                'per_user_address': True,
+                'required_confirmations': REQUIRED_CONFIRMATIONS,
+            })
+    return channels
 
 
 def get_all_deposit_channels():
-    """All channels including deactivated ones (admin view)."""
+    """Legacy shared-address configs (admin view, historical only)."""
     rows = DepositAddressConfig.objects.all().order_by('asset', 'network')
-    return [_serialize_channel(r) for r in rows]
+    return [{
+        'id': row.id, 'asset': row.asset, 'network': row.network,
+        'label': row.label or f'{row.asset} ({row.network})',
+        'address': row.address, 'note': row.note,
+        'is_active': row.is_active,
+    } for row in rows]
 
 
-# Backwards-compatible empty fallback if imported directly
 MANUAL_DEPOSIT_CHANNELS = []
 
 
@@ -107,8 +136,16 @@ def serialize_manual_deposit(dep):
         'amount': str(dep.amount),
         'verified_amount': (
             str(dep.verified_amount) if dep.verified_amount is not None else None),
+        'onchain_amount': (
+            str(dep.onchain_amount) if dep.onchain_amount is not None else None),
+        'output_index': dep.output_index,
+        'confirmations': dep.confirmations,
+        'required_confirmations': REQUIRED_CONFIRMATIONS,
+        'verification_status': dep.verification_status,
+        'verification_reason': dep.verification_reason,
         'tx_reference': dep.tx_reference,
         'destination_address': dep.destination_address,
+        'destination_tag': dep.destination_tag,
         'explorer_url': explorer_url(dep.network, dep.tx_reference),
         'proof_note': dep.proof_note,
         'status': dep.status,
@@ -132,11 +169,6 @@ def create_manual_deposit(account, data):
         return None, f'Unsupported network: {network}', 400
     if not pair_supported(asset, network):
         return None, f'{asset} deposits are not supported on {network}.', 400
-    channel = DepositAddressConfig.objects.filter(
-        asset=asset, network=network, is_active=True).first()
-    if channel is None:
-        return None, (
-            f'{asset} ({network}) deposits are not available yet.'), 400
     if not tx_reference:
         return None, 'Transaction hash or payment reference is required.', 400
     if len(tx_reference) > 255:
@@ -152,12 +184,19 @@ def create_manual_deposit(account, data):
     except ValueError as exc:
         return None, str(exc), 400
 
+    # Fail closed: no per-user address route -> deposits disabled.
+    # There is no shared-address fallback.
+    address_row = get_or_assign_address(account, asset, network)
+    if address_row is None:
+        return None, (
+            f'{asset} ({network}) deposits are not available yet.'), 400
+
     pending = ManualDeposit.objects.filter(
         account=account, status='pending').count()
     if pending >= MAX_PENDING_PER_ACCOUNT:
         return None, (
             'You already have the maximum number of pending deposits. '
-            'Wait for review before submitting another.'), 429
+            'Wait for confirmation before submitting another.'), 429
     recent = ManualDeposit.objects.filter(
         account=account,
         created_at__gte=timezone.now() - timedelta(hours=1)).count()
@@ -165,122 +204,245 @@ def create_manual_deposit(account, data):
         return None, 'Too many deposit submissions. Try again later.', 429
 
     normalized = normalize_tx_reference(tx_reference)
+    # Exact resubmission by the same user of a live/credited claim.
     if ManualDeposit.objects.filter(
-            tx_reference_normalized=normalized).exists():
+            account=account, network=network,
+            tx_reference_normalized=normalized,
+            status__in=('pending', 'approved')).exists():
         return None, (
-            'This transaction reference has already been submitted.'), 409
+            'This transaction has already been submitted.'), 409
+    dep = ManualDeposit.objects.create(
+        account=account,
+        asset=asset,
+        network=network,
+        amount=amount,
+        tx_reference=tx_reference,
+        tx_reference_normalized=normalized,
+        destination_address=address_row.address,
+        destination_tag=address_row.destination_tag,
+        proof_note=proof_note,
+        status='pending',
+        verification_status='unverified',
+    )
+    # Immediate verification attempt; the poller keeps retrying
+    # transient/unconfirmed deposits. Never credits unverified.
+    verify_and_maybe_credit(dep.id)
+    dep.refresh_from_db()
+    return dep, None, 201
+
+
+def _claim_conflict(dep, output_indexes):
+    """Another deposit already claims one of these outputs."""
+    others = ManualDeposit.objects.filter(
+        network=dep.network,
+        tx_reference_normalized=dep.tx_reference_normalized,
+        output_index__isnull=False).exclude(id=dep.id)
+    wanted = set(output_indexes or [])
+    for other in others:
+        claimed = set(other.output_indexes or [other.output_index])
+        if wanted & claimed:
+            return other
+    return None
+
+
+def verify_and_maybe_credit(deposit_id):
+    """Verify one pending deposit; credit iff fully verified.
+
+    Returns the deposit (refreshed) or None. Idempotent and safe to
+    call concurrently: the credit path locks the row and the
+    (network, tx, output) unique constraint is the final guard.
+    """
+    dep = ManualDeposit.objects.filter(id=deposit_id).first()
+    if dep is None or dep.status != 'pending' or dep.credited:
+        return dep
+    result = verify_deposit_tx(
+        dep.asset, dep.network, dep.tx_reference,
+        dep.destination_address, destination_tag=dep.destination_tag)
+    now = timezone.now()
+
+    if result.outcome == 'failed':
+        ManualDeposit.objects.filter(
+            id=dep.id, status='pending', credited=False).update(
+            verification_status='failed',
+            verification_reason=result.reason,
+            last_checked_at=now, updated_at=now)
+        dep.refresh_from_db()
+        return dep
+
+    if result.outcome == 'transient':
+        # Not found / API down: stay pending inside the grace
+        # window, then fail so history stops implying acceptance.
+        age = now - dep.created_at if dep.created_at else timedelta(0)
+        if age > timedelta(hours=_grace_hours()):
+            ManualDeposit.objects.filter(
+                id=dep.id, status='pending', credited=False).update(
+                verification_status='failed',
+                verification_reason=(
+                    'Transaction could not be verified on-chain '
+                    f'within {_grace_hours()} hours: {result.reason}'),
+                last_checked_at=now, updated_at=now)
+        else:
+            ManualDeposit.objects.filter(
+                id=dep.id, status='pending', credited=False).update(
+                verification_reason=result.reason,
+                last_checked_at=now, updated_at=now)
+        dep.refresh_from_db()
+        return dep
+
+    # Verified paying this user (amount may be unknown until mined
+    # for token/EVM/XRP paths; then it stays pending_confirmation).
+    if result.amount is None or result.output_index is None:
+        ManualDeposit.objects.filter(
+            id=dep.id, status='pending', credited=False).update(
+            verification_status='pending_confirmation',
+            verification_reason=result.reason,
+            confirmations=result.confirmations,
+            last_checked_at=now, updated_at=now)
+        dep.refresh_from_db()
+        return dep
+
+    conflict = _claim_conflict(dep, result.output_indexes)
+    if conflict is not None:
+        ManualDeposit.objects.filter(
+            id=dep.id, status='pending', credited=False).update(
+            verification_status='failed',
+            verification_reason=(
+                'This transaction output has already been claimed.'),
+            last_checked_at=now, updated_at=now)
+        dep.refresh_from_db()
+        return dep
+
     try:
         with transaction.atomic():
-            dep = ManualDeposit.objects.create(
-                account=account,
-                asset=asset,
-                network=network,
-                amount=amount,
-                tx_reference=tx_reference,
-                tx_reference_normalized=normalized,
-                destination_address=channel.address,
-                proof_note=proof_note,
-                status='pending',
-            )
+            locked = (ManualDeposit.objects.select_for_update()
+                      .get(id=dep.id))
+            if locked.status != 'pending' or locked.credited:
+                return locked
+            locked.onchain_amount = result.amount
+            locked.output_index = result.output_index
+            locked.output_indexes = result.output_indexes
+            locked.confirmations = result.confirmations
+            locked.last_checked_at = now
+            locked.verification_reason = result.reason
+            if result.ready_to_credit:
+                locked.verification_status = 'verified'
+                locked.verified_at = now
+            else:
+                locked.verification_status = 'pending_confirmation'
+            locked.save(update_fields=[
+                'onchain_amount', 'output_index', 'output_indexes',
+                'confirmations', 'last_checked_at',
+                'verification_reason', 'verification_status',
+                'verified_at', 'updated_at'])
+            if result.ready_to_credit:
+                _credit_locked(locked)
     except IntegrityError:
-        # Lost a race against the unique normalized reference.
-        return None, (
-            'This transaction reference has already been submitted.'), 409
-    return dep, None, 201
+        # Lost the (network, tx, output) race: another claim won.
+        ManualDeposit.objects.filter(
+            id=dep.id, status='pending', credited=False).update(
+            verification_status='failed',
+            verification_reason=(
+                'This transaction output has already been claimed.'),
+            last_checked_at=now, updated_at=now)
+    dep.refresh_from_db()
+    return dep
+
+
+def _credit_locked(dep):
+    """Credit a locked, verified deposit. Caller holds the row lock
+    inside a transaction. Credits the on-chain amount floored to
+    ledger precision (8dp), never the typed amount."""
+    credit_amount = dep.onchain_amount.quantize(
+        _EIGHT_DP, rounding=ROUND_DOWN)
+    if credit_amount <= 0:
+        dep.verification_status = 'failed'
+        dep.verification_reason = (
+            'On-chain amount is below the minimum creditable unit.')
+        dep.save(update_fields=[
+            'verification_status', 'verification_reason', 'updated_at'])
+        return False
+    account = GoalignAccount.objects.get(id=dep.account_id)
+    post_ledger_transaction(
+        reference_id=f'MANUAL_DEP_{dep.id}',
+        transaction_type='MANUAL_DEPOSIT',
+        description=(
+            f'Verified {dep.asset} ({dep.network}) deposit '
+            f'tx={dep.tx_reference} output={dep.output_index}'),
+        entries=[
+            {'user': account, 'account_type': 'spot',
+             'asset': dep.asset, 'direction': 'credit',
+             'amount': credit_amount},
+            {'user': None, 'account_type': 'system_manual_deposits',
+             'asset': dep.asset, 'direction': 'debit',
+             'amount': credit_amount},
+        ],
+    )
+    dep.status = 'approved'
+    dep.credited = True
+    dep.verified_amount = credit_amount
+    dep.reviewed_by = 'onchain-verifier'
+    dep.reviewed_at = timezone.now()
+    dep.save(update_fields=[
+        'status', 'credited', 'verified_amount', 'reviewed_by',
+        'reviewed_at', 'updated_at'])
+    return True
+
+
+def credit_verified_deposit(deposit_id):
+    """Credit iff already verified with enough confirmations."""
+    with transaction.atomic():
+        dep = (ManualDeposit.objects.select_for_update()
+               .filter(id=deposit_id).first())
+        if dep is None or dep.status != 'pending' or dep.credited:
+            return dep
+        if dep.verification_status != 'verified' \
+                or dep.confirmations < REQUIRED_CONFIRMATIONS \
+                or dep.onchain_amount is None:
+            return dep
+        _credit_locked(dep)
+        return dep
 
 
 def approve_manual_deposit(deposit_id, admin_account, note='',
                            request=None, verified_amount=None):
-    """Credit the admin-verified amount (never the claimed amount).
+    """Admin action: trigger re-verification (no manual crediting).
 
-    ``verified_amount`` is required and must be <= the claimed amount:
-    it is what the admin confirmed arrived at the snapshotted
-    destination address on an explorer.
+    ``verified_amount`` is accepted only to give a clear error: the
+    old type-an-amount approval path is removed.
     """
-    note = str(note or '').strip()[:MAX_ADMIN_NOTE_LENGTH]
-    if verified_amount is None or str(verified_amount).strip() == '':
+    if verified_amount is not None and str(verified_amount).strip() != '':
         return None, (
-            'Enter the verified amount confirmed on-chain before '
-            'approving.'), 400
-    with transaction.atomic():
-        dep = (
-            ManualDeposit.objects.select_for_update()
-            .filter(id=deposit_id)
-            .first()
-        )
-        if not dep:
-            return None, 'Deposit not found.', 404
-        if dep.status != 'pending' or dep.credited:
-            return None, f'Deposit is already {dep.status}.', 409
-        if admin_account is not None and dep.account_id == admin_account.id:
-            return None, (
-                'You cannot approve your own deposit. Another admin '
-                'must review it.'), 403
-        try:
-            verified = parse_amount(
-                verified_amount, dep.asset, field='verified amount')
-        except ValueError as exc:
-            return None, str(exc), 400
-        if verified > dep.amount:
-            return None, (
-                'Verified amount cannot exceed the claimed amount. '
-                'Reject and ask the user to resubmit if more arrived.'), 400
-
-        account = GoalignAccount.objects.get(id=dep.account_id)
-        post_ledger_transaction(
-            reference_id=f'MANUAL_DEP_{dep.id}',
-            transaction_type='MANUAL_DEPOSIT',
-            description=(
-                f'Manual {dep.asset} ({dep.network}) deposit '
-                f'ref={dep.tx_reference}'
-            ),
-            entries=[
-                {
-                    'user': account,
-                    'account_type': 'spot',
-                    'asset': dep.asset,
-                    'direction': 'credit',
-                    'amount': verified,
-                },
-                {
-                    'user': None,
-                    'account_type': 'system_manual_deposits',
-                    'asset': dep.asset,
-                    'direction': 'debit',
-                    'amount': verified,
-                },
-            ],
-        )
-
-        dep.status = 'approved'
-        dep.credited = True
-        dep.verified_amount = verified
-        dep.admin_note = note
-        dep.reviewed_by = getattr(admin_account, 'email', '') or str(
-            getattr(admin_account, 'id', 'admin'))
-        dep.reviewed_at = timezone.now()
-        dep.save(update_fields=[
-            'status', 'credited', 'verified_amount', 'admin_note',
-            'reviewed_by', 'reviewed_at', 'updated_at',
-        ])
+            'Manual amount approval is disabled. Deposits credit '
+            'automatically once on-chain verification confirms '
+            f'{REQUIRED_CONFIRMATIONS} confirmations.'), 400
+    dep = ManualDeposit.objects.filter(id=deposit_id).first()
+    if not dep:
+        return None, 'Deposit not found.', 404
+    if dep.status != 'pending' or dep.credited:
+        return None, f'Deposit is already {dep.status}.', 409
+    dep = verify_and_maybe_credit(deposit_id)
+    if dep.credited:
         if request is not None:
             record_admin_action(
                 request=request,
-                action='MANUAL_DEPOSIT_APPROVED',
+                action='MANUAL_DEPOSIT_REVERIFIED_CREDITED',
                 target_type='manual_deposit',
                 target_identifier=str(dep.id),
-                target_account=account,
+                target_account=dep.account,
                 metadata={
-                    'asset': dep.asset,
-                    'network': dep.network,
+                    'asset': dep.asset, 'network': dep.network,
                     'claimed_amount': str(dep.amount),
-                    'verified_amount': str(verified),
+                    'onchain_amount': str(dep.onchain_amount),
+                    'credited_amount': str(dep.verified_amount),
                     'tx_reference': dep.tx_reference,
-                    'destination_address': dep.destination_address,
-                    'admin_note': dep.admin_note,
-                },
-            )
-    return dep, None, 200
+                    'output_index': dep.output_index,
+                    'confirmations': dep.confirmations,
+                })
+        return dep, None, 200
+    reason = dep.verification_reason or 'not yet verified on-chain'
+    return None, (
+        f'Deposit not credited: {reason} '
+        f'({dep.confirmations}/{REQUIRED_CONFIRMATIONS} confirmations).'), 409
 
 
 def reject_manual_deposit(deposit_id, admin_account, note='', request=None):

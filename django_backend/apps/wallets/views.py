@@ -70,27 +70,31 @@ class DepositAddressView(APIView):
     """
     GET /api/wallet/deposit-address[?coin=USDT&network=TRC20]
 
-    Manual deposits only: returns the admin-configured platform
-    deposit channels (same data as GET /api/wallet/deposit/manual).
-    With coin+network, also returns that channel's address as
-    ``address`` for compatibility. There is no per-user/permanent
-    address and no automatic crediting: users submit the txid via
-    POST /api/wallet/deposit/manual for admin verification.
+    Returns the authenticated user's unique deposit address per
+    asset/network (same data as GET /api/wallet/deposit/manual).
+    With coin+network, also returns that address as ``address``.
+    Deposits credit automatically after on-chain verification
+    (>= 3 confirmations to the user's address).
     """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from apps.authentication.identity import require_own_account
         from apps.payments.manual_deposits import get_deposit_channels
-        channels = get_deposit_channels()
+        account, error = require_own_account(request)
+        if error:
+            return error
+        channels = get_deposit_channels(account)
         coin = (request.query_params.get('coin')
                 or request.query_params.get('asset') or '').strip().upper()
         network = (request.query_params.get('network') or '').strip().upper()
         payload = {
             'manual': True,
             'channels': channels,
-            'message': 'Send to a listed platform address, then submit '
-                       'the transaction ID via POST '
-                       '/api/wallet/deposit/manual for admin verification.',
+            'message': 'Send to your unique address, then submit the '
+                       'transaction ID via POST '
+                       '/api/wallet/deposit/manual. It credits after '
+                       'on-chain verification (3 confirmations).',
         }
         if coin or network:
             match = next(
@@ -100,7 +104,7 @@ class DepositAddressView(APIView):
                 None)
             if match is None:
                 payload['error'] = (
-                    'No active manual deposit channel for '
+                    'No deposit channel available for '
                     f'{coin or "any asset"} on {network or "any network"}.')
                 return Response(payload, status=status.HTTP_404_NOT_FOUND)
             payload.update({

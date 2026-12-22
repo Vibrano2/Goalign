@@ -38,7 +38,7 @@ class ManualDepositListCreateView(APIView):
             return error
         deps = ManualDeposit.objects.filter(account=account).order_by('-created_at')[:50]
         return Response({
-            'channels': get_deposit_channels(),
+            'channels': get_deposit_channels(account),
             'deposits': [serialize_manual_deposit(d) for d in deps],
         })
 
@@ -51,7 +51,9 @@ class ManualDepositListCreateView(APIView):
         if err:
             return Response({'error': err}, status=http_status)
         return Response({
-            'message': 'Deposit submitted and pending admin verification.',
+            'message': 'Deposit submitted. It credits automatically '
+                       'once on-chain verification confirms '
+                       '3 confirmations to your address.',
             'deposit': serialize_manual_deposit(dep),
         }, status=http_status)
 
@@ -99,9 +101,10 @@ class AdminManualDepositListView(APIView):
 class AdminApproveManualDepositView(APIView):
     """POST /api/admin/deposits/manual/<uuid>/approve (admin only).
 
-    Body must include ``verified_amount``: the amount the admin
-    confirmed on-chain (<= claimed). Crediting the claimed amount
-    as-is is no longer possible (audit H4).
+    Triggers on-chain re-verification. Admins cannot credit by
+    typing an amount: crediting happens only when verification
+    proves the tx pays the user's address with >= 3 confirmations,
+    for the on-chain amount.
     """
 
     permission_classes = [IsGoalignAdmin]
@@ -125,7 +128,7 @@ class AdminApproveManualDepositView(APIView):
         if err:
             return Response({'error': err}, status=http_status)
         return Response({
-            'message': 'Deposit approved and user balance credited.',
+            'message': 'Deposit verified on-chain and credited.',
             'deposit': serialize_manual_deposit(dep),
         }, status=http_status)
 
