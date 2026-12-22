@@ -34,6 +34,11 @@ export default function AdminManualDepositsPanel() {
   const [addrConfirm, setAddrConfirm] = useState('');
   const [addrNote, setAddrNote] = useState('');
   const [totpCode, setTotpCode] = useState('');
+  const [openForm, setOpenForm] = useState(null); // {id, action}
+  const [formAmount, setFormAmount] = useState('');
+  const [formTxid, setFormTxid] = useState('');
+  const [formNote, setFormNote] = useState('');
+  const [formError, setFormError] = useState('');
 
   const loadAddresses = async () => {
     const token = getAccessToken();
@@ -131,37 +136,46 @@ export default function AdminManualDepositsPanel() {
     loadAddresses();
   }, [user?.uid, statusFilter]);
 
-  const handleAction = async (deposit, action) => {
+  const openActionForm = (deposit, action) => {
+    setFormError('');
+    setFeedback('');
+    if (openForm?.id === deposit.id && openForm?.action === action) {
+      setOpenForm(null);
+      return;
+    }
+    setFormAmount(String(deposit.amount ?? ''));
+    const submitted = (deposit.tx_reference || '').replace(/\s+/g, '');
+    setFormTxid(/^[0-9a-fA-F]{32,}$/.test(submitted) ? submitted : '');
+    setFormNote('');
+    setOpenForm({ id: deposit.id, action });
+  };
+
+  const submitAction = async (deposit, action) => {
     const id = deposit.id;
     const needsAdminTxid = action === 'approve'
       && ['admin_review', 'failed'].includes(deposit.verification_status);
     let body = { totp_code: totpCode.trim() || undefined };
     if (action === 'reject') {
-      const note = window.prompt('Reason for rejection:');
-      if (note === null) return;
-      body = { ...body, admin_note: note };
+      body = { ...body, admin_note: formNote.trim() };
     } else if (needsAdminTxid) {
-      // Admin validation: enter what actually arrived + the real
-      // txid. The server verifies it paid the deposit address and
-      // credits the on-chain amount; typing alone never credits.
-      const actual = window.prompt(
-        `Actual amount received in wallet (${deposit.asset})? User claimed ${deposit.amount}.`);
-      if (actual === null || !actual.trim()) return;
-      const txid = window.prompt(
-        'Real transaction ID from wallet/explorer (must have paid the deposit address):',
-        deposit.tx_reference || '');
-      if (txid === null || !txid.trim()) return;
+      if (!formAmount.trim() || Number(formAmount) <= 0) {
+        setFormError('Enter the actual amount received.');
+        return;
+      }
+      if (!formTxid.trim()) {
+        setFormError('Enter the real transaction ID from your wallet/explorer.');
+        return;
+      }
       body = {
         ...body,
-        verified_amount: actual.trim(),
-        tx_reference: txid.replace(/\s+/g, ''),
+        verified_amount: formAmount.trim(),
+        tx_reference: formTxid.replace(/\s+/g, ''),
       };
     } else {
-      const note = window.prompt('Re-verify this deposit on-chain? Optional note:');
-      if (note === null) return;
-      body = { ...body, admin_note: note };
+      body = { ...body, admin_note: formNote.trim() };
     }
     setActingId(id);
+    setFormError('');
     setFeedback('');
     try {
       const res = await fetch(
@@ -175,15 +189,16 @@ export default function AdminManualDepositsPanel() {
           body: JSON.stringify(body),
         }
       );
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setFeedback(data.error || `Failed to ${action} deposit.`);
+        setFormError(data.error || `Failed to ${action} deposit (${res.status}).`);
       } else {
         setFeedback(data.message || `Deposit ${action}d.`);
+        setOpenForm(null);
         loadDeposits();
       }
-    } catch (err) {
-      setFeedback('Network error.');
+    } catch {
+      setFormError('Network error — check connection and try again.');
     } finally {
       setActingId(null);
     }
@@ -294,7 +309,8 @@ export default function AdminManualDepositsPanel() {
               </tr>
             ) : (
               deposits.map((d) => (
-                <tr key={d.id}>
+                <React.Fragment key={d.id}>
+                <tr>
                   <td className="py-3 pr-3">
                     <div className="font-semibold">{d.user_name || 'User'}</div>
                     <div className="text-slate-400">{d.user_email}</div>
@@ -336,16 +352,18 @@ export default function AdminManualDepositsPanel() {
                     {d.status === 'pending' && (
                       <>
                         <button
+                          type="button"
                           disabled={actingId === d.id}
-                          onClick={() => handleAction(d, 'approve')}
-                          className="px-3 py-1 rounded bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 disabled:opacity-50"
+                          onClick={() => openActionForm(d, 'approve')}
+                          className="px-3 py-2 rounded bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 disabled:opacity-50"
                         >
                           {['admin_review', 'failed'].includes(d.verification_status) ? 'Approve' : 'Re-verify'}
                         </button>
                         <button
+                          type="button"
                           disabled={actingId === d.id}
-                          onClick={() => handleAction(d, 'reject')}
-                          className="px-3 py-1 rounded bg-red-500/20 text-red-300 border border-red-500/40 font-bold hover:bg-red-500/30 disabled:opacity-50"
+                          onClick={() => openActionForm(d, 'reject')}
+                          className="px-3 py-2 rounded bg-red-500/20 text-red-300 border border-red-500/40 font-bold hover:bg-red-500/30 disabled:opacity-50"
                         >
                           Reject
                         </button>
@@ -353,6 +371,50 @@ export default function AdminManualDepositsPanel() {
                     )}
                   </td>
                 </tr>
+                {openForm?.id === d.id && d.status === 'pending' && (
+                  <tr key={`${d.id}-form`} className="bg-[#131E3D]">
+                    <td colSpan="6" className="py-4 px-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl">
+                        {openForm.action === 'approve' && ['admin_review', 'failed'].includes(d.verification_status) && (
+                          <>
+                            <label className="block">
+                              <span className="block text-slate-300 font-semibold mb-1">Actual amount received ({d.asset})</span>
+                              <input type="number" step="any" min="0" value={formAmount} onChange={(e) => setFormAmount(e.target.value)} className="w-full bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2.5 text-white" />
+                              <span className="block text-slate-500 mt-1">User claimed {d.amount} {d.asset}. Credited amount is read from the blockchain.</span>
+                            </label>
+                            <label className="block">
+                              <span className="block text-slate-300 font-semibold mb-1">Real transaction ID</span>
+                              <input type="text" value={formTxid} onChange={(e) => setFormTxid(e.target.value)} placeholder="Paste txid from wallet/explorer" autoCapitalize="off" autoCorrect="off" className="w-full bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2.5 text-white font-mono break-all" />
+                              <span className="block text-slate-500 mt-1">Must have paid {d.destination_address || 'the deposit address'}.</span>
+                            </label>
+                          </>
+                        )}
+                        {openForm.action === 'approve' && !['admin_review', 'failed'].includes(d.verification_status) && (
+                          <p className="text-slate-300 sm:col-span-2">Re-check this deposit on-chain. It credits automatically at 3 confirmations.</p>
+                        )}
+                        {openForm.action === 'reject' && (
+                          <label className="block sm:col-span-2">
+                            <span className="block text-slate-300 font-semibold mb-1">Reason for rejection</span>
+                            <input type="text" value={formNote} onChange={(e) => setFormNote(e.target.value)} placeholder="e.g. No payment received" className="w-full bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2.5 text-white" />
+                          </label>
+                        )}
+                        <p className="text-slate-500 sm:col-span-2">Authenticator code (if 2FA enabled): use the code field at the top of this panel before confirming.</p>
+                        {formError && (
+                          <div className="sm:col-span-2 text-red-300 bg-red-500/10 border border-red-500/40 rounded-lg px-3 py-2 font-medium">{formError}</div>
+                        )}
+                        <div className="flex gap-2 sm:col-span-2">
+                          <button type="button" disabled={actingId === d.id} onClick={() => submitAction(d, openForm.action)} className={`px-4 py-2.5 rounded-lg font-bold disabled:opacity-50 ${openForm.action === 'reject' ? 'bg-red-500 text-white' : 'bg-emerald-500 text-slate-950'}`}>
+                            {actingId === d.id ? 'Working...' : openForm.action === 'reject' ? 'Confirm Reject' : ['admin_review', 'failed'].includes(d.verification_status) ? 'Confirm Approve' : 'Confirm Re-verify'}
+                          </button>
+                          <button type="button" disabled={actingId === d.id} onClick={() => { setOpenForm(null); setFormError(''); }} className="px-4 py-2.5 rounded-lg bg-slate-700 text-white font-semibold disabled:opacity-50">
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                </React.Fragment>
               ))
             )}
           </tbody>
