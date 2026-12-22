@@ -106,7 +106,7 @@ export default function ManualDepositPanel() {
       if (!res.ok) {
         setError(data.error || 'Could not submit deposit.');
       } else {
-        setMessage('Deposit submitted! An admin will verify and credit your balance.');
+        setMessage('Deposit submitted! Your balance will be credited soon');
         setAmount('');
         setTxReference('');
         setProofNote('');
@@ -282,7 +282,9 @@ export default function ManualDepositPanel() {
                   <tr key={d.id} className="border-b border-gray-50">
                     <td className="py-2 pr-3 font-semibold text-primary">{d.asset}</td>
                     <td className="py-2 pr-3 text-secondary">{d.network}</td>
-                    <td className="py-2 pr-3 font-mono text-primary">{d.amount}</td>
+                    <td className="py-2 pr-3 font-mono text-primary">
+                      {Number(d.amount).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 8 })}
+                    </td>
                     <td className="py-2 pr-3 font-mono text-secondary truncate max-w-[160px]" title={d.tx_reference}>
                       {d.tx_reference}
                     </td>

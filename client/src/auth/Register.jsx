@@ -4,6 +4,7 @@ import { Eye, EyeOff } from 'lucide-react';
 import useAuthStore from '../store/useAuthStore';
 
 const Register = () => {
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -18,13 +19,17 @@ const Register = () => {
     e.preventDefault();
     setError('');
     
+    if (!fullName.trim()) {
+      return setError('Full name is required');
+    }
+
     if (password !== confirmPassword) {
       return setError('Passwords do not match');
     }
     
     setLoading(true);
     try {
-      await register(email, password);
+      await register(email, password, fullName.trim());
       
       navigate('/');
     } catch (err) {
@@ -61,6 +66,22 @@ const Register = () => {
               </div>
             )}
             
+            <div>
+              <label className="block text-sm font-medium text-secondary">
+                Full name
+              </label>
+              <div className="mt-1">
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Enter your full name"
+                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                />
+              </div>
+            </div>
+
             <div>
               <label className="block text-sm font-medium text-secondary">
                 Email address

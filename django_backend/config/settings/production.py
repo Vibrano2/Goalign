@@ -3,7 +3,7 @@ import sys
 
 DEBUG = False
 
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 # Fail closed: production must configure its own secret, hosts, and CORS
 # origins explicitly. No wildcard or known-value fallbacks.
@@ -25,6 +25,10 @@ CORS_ALLOW_ALL_ORIGINS = False
 database_url = os.getenv('DATABASE_URL')
 if database_url:
     url = urlparse(database_url)
+    query_params = parse_qs(url.query)
+    db_options = {}
+    if 'sslmode' in query_params and query_params['sslmode']:
+        db_options['sslmode'] = query_params['sslmode'][0]
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
@@ -33,6 +37,7 @@ if database_url:
             'PASSWORD': url.password,
             'HOST': url.hostname,
             'PORT': url.port or 5432,
+            'OPTIONS': db_options,
         }
     }
 else:
