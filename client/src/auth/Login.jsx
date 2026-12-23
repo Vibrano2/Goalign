@@ -20,9 +20,9 @@ const Login = () => {
     setLoading(true);
     
     try {
-      await login(email, password, totpRequired ? totpCode.trim() : undefined);
+      const data = await login(email, password, totpRequired ? totpCode.trim() : undefined);
 
-      navigate('/');
+      navigate(data.user?.email_verified ? '/' : '/verify-email');
     } catch (err) {
       if (err.totpRequired) setTotpRequired(true);
       setError(err.message || 'Failed to login');

@@ -10,7 +10,9 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
 from apps.authentication.identity import require_own_account
-from apps.authentication.permissions import IsGoalignAdmin
+from apps.authentication.permissions import (
+    IsEmailVerified, IsEmailVerifiedForWrite, IsGoalignAdmin,
+)
 from apps.authentication.services import mock_finance_enabled
 from apps.authentication.verification import step_up_error
 from apps.payments.validation import parse_amount
@@ -63,7 +65,7 @@ def _admin_step_up(request):
 # SPOT TRADING VIEWS
 # ==============================================================================
 class TradeOrderView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         # Spot settlement is simulated (hardcoded paper prices, no
@@ -224,7 +226,7 @@ class TradeOrderCancelView(APIView):
     and unlock its funds. Available even when mock finance is off so
     locked principal is never trapped (audit M3)."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request, order_id):
         account, error = require_own_account(
@@ -275,7 +277,7 @@ class TradeOrderCancelView(APIView):
 # FUTURES TRADING VIEWS
 # ==============================================================================
 class FuturesOpenView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         gate = mock_finance_gate('Futures trading')
@@ -372,7 +374,7 @@ class FuturesPositionsView(APIView):
 
 
 class FuturesCloseView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
@@ -481,7 +483,7 @@ class OptionsChainView(APIView):
 
 
 class OptionsTradeView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         # Options debit real balance at a fixed simulated premium
@@ -570,7 +572,7 @@ class OptionsPositionsView(APIView):
 # P2P MARKETPLACE VIEWS
 # ==============================================================================
 class P2PSeedView(APIView):
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def post(self, request):
         if not mock_finance_enabled():
@@ -637,8 +639,8 @@ def _serialize_p2p_ad(a):
 
 class P2PAdsView(APIView):
     # GET is public read-only market data; POST (create ad) requires
-    # auth and is mock-gated like order creation.
-    permission_classes = [AllowAny]
+    # auth + verified email and is mock-gated like order creation.
+    permission_classes = [IsEmailVerifiedForWrite]
 
     def get(self, request):
         ad_type = request.query_params.get('type')
@@ -712,7 +714,7 @@ class P2POrderView(APIView):
     flow exists -- today every order needs admin arbitration.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         gate = mock_finance_gate('P2P trading')
@@ -850,7 +852,7 @@ class CopyTradingAllocationsView(APIView):
 
 
 class CopyTradingCopyView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         gate = mock_finance_gate('Copy trading')
@@ -888,7 +890,7 @@ class CopyTradingCopyView(APIView):
 
 
 class CopyTradingStopView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         # Stopping returns locked principal; always available.
@@ -986,7 +988,7 @@ def _redeem_stake(account, stake_id, product_types):
 
 
 class EarnSubscribeView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         gate = mock_finance_gate('Earn')
@@ -1071,7 +1073,7 @@ class EarnSubscriptionsView(APIView):
 
 
 class EarnRedeemView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
@@ -1100,7 +1102,7 @@ class InvestQuantifyPlansView(APIView):
 
 
 class InvestQuantifyBuyView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         gate = mock_finance_gate('Invest')
@@ -1182,7 +1184,7 @@ class InvestPledgesView(APIView):
 
 
 class InvestPledgeView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         gate = mock_finance_gate('Invest')
@@ -1232,7 +1234,7 @@ class InvestPledgeView(APIView):
 
 
 class InvestRedeemView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
@@ -1269,7 +1271,7 @@ class KYCStatusView(APIView):
 
 
 class KYCRequestView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
@@ -1310,7 +1312,7 @@ class VIPStatusView(APIView):
 
 
 class VIPUpgradeView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         if not mock_finance_enabled():
@@ -1364,7 +1366,7 @@ def _paginate(qs, page, page_size):
 class AdminStatsView(APIView):
     """GET /api/admin/stats — overview counts for the dashboard strip."""
 
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def get(self, request):
         return Response({
@@ -1384,7 +1386,7 @@ class AdminUsersView(APIView):
     AdminKycApplicationView) to keep list payloads small.
     """
 
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def get(self, request):
         accounts = GoalignAccount.objects.all()
@@ -1443,7 +1445,7 @@ class AdminKycApplicationView(APIView):
     Full application incl. the base64 ID document, fetched on demand
     when an admin opens the review modal (admin-only)."""
 
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def get(self, request, userId):
         account = resolve_goalign_account(userId)
@@ -1480,7 +1482,7 @@ class AdminWithdrawalsView(APIView):
     Legacy {'withdrawals': [...]} shape plus count/page metadata.
     """
 
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def get(self, request):
         wds = WithdrawalRequest.objects.all().order_by('-created_at', '-id')
@@ -1522,7 +1524,7 @@ class AdminWithdrawalsView(APIView):
 
 
 class AdminWithdrawalActionView(APIView):
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def post(self, request, uuid, action):
         if action not in ('approve', 'reject'):
@@ -1557,7 +1559,7 @@ ADMIN_FUND_ASSETS = ('USDT', 'BTC', 'ETH', 'SOL')
 
 
 class AdminFundUserView(APIView):
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def post(self, request, userId):
         gate_error = _admin_step_up(request)
@@ -1606,7 +1608,7 @@ class AdminFundUserView(APIView):
 
 
 class AdminUserUpdateView(APIView):
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def post(self, request, userId, field):
         gate_error = _admin_step_up(request)
@@ -1673,7 +1675,7 @@ class AdminAuditLogView(APIView):
     no create/update/delete endpoint: entries are append-only.
     """
 
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def get(self, request):
         entries = AuditLog.objects.select_related('actor').order_by('-timestamp', '-id')

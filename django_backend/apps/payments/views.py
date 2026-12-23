@@ -7,7 +7,9 @@ from rest_framework.views import APIView
 
 from apps.audit.services import record_admin_action
 from apps.authentication.identity import require_own_account
-from apps.authentication.permissions import IsGoalignAdmin
+from apps.authentication.permissions import (
+    IsEmailVerified, IsEmailVerifiedForWrite, IsGoalignAdmin,
+)
 from apps.authentication.verification import step_up_error
 
 from .manual_deposits import (
@@ -30,7 +32,7 @@ from .validation import (
 class ManualDepositListCreateView(APIView):
     """GET/POST /api/wallet/deposit/manual."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def get(self, request):
         account, error = require_own_account(request)
@@ -66,7 +68,7 @@ class AdminManualDepositListView(APIView):
     """GET /api/admin/deposits/manual?status=&search=&page=&page_size=
     (admin only)."""
 
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def get(self, request):
         qs = ManualDeposit.objects.select_related('account').order_by(
@@ -111,7 +113,7 @@ class AdminApproveManualDepositView(APIView):
     amount); without one, the admin-entered amount credits.
     """
 
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def post(self, request, deposit_id):
         admin_account, _ = require_own_account(request)
@@ -151,7 +153,7 @@ class AdminApproveManualDepositView(APIView):
 class AdminRejectManualDepositView(APIView):
     """POST /api/admin/deposits/manual/<uuid>/reject (admin only)."""
 
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def post(self, request, deposit_id):
         admin_account, _ = require_own_account(request)
@@ -186,7 +188,7 @@ class AdminDepositAddressConfigView(APIView):
     change is audit-logged with old -> new address (audit H5).
     """
 
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def get(self, request):
         return Response({'addresses': get_all_deposit_channels()})
@@ -278,7 +280,7 @@ class AdminDepositAddressActiveView(APIView):
     (existing pending deposits keep their address snapshot).
     """
 
-    permission_classes = [IsGoalignAdmin]
+    permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def post(self, request, config_id, action):
         if action not in ('deactivate', 'reactivate'):

@@ -55,7 +55,7 @@ from django.test import Client
 from rest_framework.test import APIClient
 
 from apps.audit.services import record_admin_action, sanitize_metadata
-from apps.authentication.models import GoalignAccount
+from apps.authentication.models import AccountSecurity, GoalignAccount
 from apps.trading.models import KYCApplication
 from apps.wallets.models import WithdrawalRequest
 
@@ -70,6 +70,9 @@ def _register(client, email):
         format='json',
     )
     assert response.status_code == 201, response.data
+    AccountSecurity.objects.update_or_create(
+        account_id=response.data['user']['id'],
+        defaults={'email_verified': True})  # mark_verified fixture
     return response.data
 
 

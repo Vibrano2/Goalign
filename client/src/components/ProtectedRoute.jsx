@@ -16,6 +16,10 @@ const ProtectedRoute = ({ children, requireAdmin = false }) => {
     return <Navigate to="/login" replace />;
   }
 
+  if (!user.email_verified) {
+    return <Navigate to="/verify-email" replace />;
+  }
+
   if (requireAdmin && !user.isAdmin) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center px-4">

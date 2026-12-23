@@ -29,7 +29,8 @@ from apps.authentication.models import (
 )
 from apps.authentication.services import ensure_starter_balances
 from apps.authentication.verification import (
-    check_totp, get_security, username_for_email as _username_for_email,
+    PURPOSE_EMAIL_VERIFY, check_totp, get_security,
+    issue_and_send_otp, username_for_email as _username_for_email,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,7 +54,9 @@ class RefreshRateThrottle(AnonRateThrottle):
 
 
 def _account_payload(account, user=None):
+    sec = get_security(account)
     return {
+        'email_verified': bool(sec and sec.email_verified),
         'id': account.id,
         'legacy_uid': account.legacy_uid,
         'email': account.email,
@@ -176,7 +179,17 @@ class RegisterView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        return Response(_token_payload(user, account), status=status.HTTP_201_CREATED)
+        payload = _token_payload(user, account)
+        # Mandatory email OTP: send verification code right away. If
+        # delivery fails the account still exists; user can resend
+        # from the Verify Email screen.
+        sent = issue_and_send_otp(account, PURPOSE_EMAIL_VERIFY)
+        payload['verification_email_sent'] = bool(sent)
+        if sent is None:
+            payload['verification_email_error'] = (
+                'We could not send the verification email. '
+                'Use Resend on the next screen to try again.')
+        return Response(payload, status=status.HTTP_201_CREATED)
 
 
 class LoginView(APIView):

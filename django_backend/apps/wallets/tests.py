@@ -131,6 +131,9 @@ class WithdrawalIntegrityTests(TestCase):
             '/api/auth/register',
             {'email': email, 'password': WD_PASSWORD}, format='json')
         assert response.status_code == 201, response.data
+        AccountSecurity.objects.update_or_create(
+            account_id=response.data['user']['id'],
+            defaults={'email_verified': True})  # mark_verified fixture
         return response.data
 
     def _auth(self, tokens):

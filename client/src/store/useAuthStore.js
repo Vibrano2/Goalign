@@ -65,6 +65,9 @@ const useAuthStore = create((set) => ({
     set({ user: normalizeUser(data.user), loading: false });
     return data;
   },
+  setEmailVerified: () => set((state) => ({
+    user: state.user ? { ...state.user, email_verified: true } : state.user,
+  })),
   logout: async () => {
     try {
       const refresh = getRefreshToken();

@@ -29,9 +29,14 @@ const Register = () => {
     
     setLoading(true);
     try {
-      await register(email, password, fullName.trim());
-      
-      navigate('/');
+      const data = await register(email, password, fullName.trim());
+
+      navigate('/verify-email', {
+        state: {
+          sent: Boolean(data.verification_email_sent),
+          error: data.verification_email_error || '',
+        },
+      });
     } catch (err) {
       setError(err.message || 'Failed to create an account');
     } finally {

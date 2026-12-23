@@ -11,7 +11,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from apps.audit.models import AuditLog
-from apps.authentication.models import GoalignAccount
+from apps.authentication.models import AccountSecurity, GoalignAccount
 from apps.ledger.models import LedgerTransaction
 from apps.payments.hd import base58check_encode
 from apps.payments.manual_deposits import verify_and_maybe_credit
@@ -34,6 +34,9 @@ def register(client, email):
         '/api/auth/register',
         {'email': email, 'password': PASSWORD}, format='json')
     assert response.status_code == 201, response.data
+    AccountSecurity.objects.update_or_create(
+        account_id=response.data['user']['id'],
+        defaults={'email_verified': True})  # mark_verified fixture
     return response.data
 
 

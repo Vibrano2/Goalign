@@ -10,7 +10,7 @@ from django.core.cache import cache
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from apps.authentication.models import GoalignAccount
+from apps.authentication.models import AccountSecurity, GoalignAccount
 from apps.payments.manual_deposits import scan_deposit_addresses
 from apps.payments.models import (
     DepositAddressConfig, DepositAddressPool, ManualDeposit)
@@ -33,6 +33,9 @@ def register(client, email):
         '/api/auth/register',
         {'email': email, 'password': PASSWORD}, format='json')
     assert response.status_code == 201, response.data
+    AccountSecurity.objects.update_or_create(
+        account_id=response.data['user']['id'],
+        defaults={'email_verified': True})  # mark_verified fixture
     return response.data
 
 

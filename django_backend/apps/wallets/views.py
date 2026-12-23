@@ -10,6 +10,7 @@ from django.db import transaction
 from apps.wallets.models import Balance, WithdrawalRequest
 from apps.authentication.models import GoalignAccount
 from apps.authentication.identity import require_own_account
+from apps.authentication.permissions import IsEmailVerifiedForWrite
 from apps.authentication.services import ensure_starter_balances, mock_finance_enabled
 from apps.authentication.verification import step_up_error
 from apps.ledger.services import post_ledger_transaction, FinancialError, InsufficientFunds
@@ -126,7 +127,7 @@ class DepositView(APIView):
     POST /api/wallet/deposit
     Processes a deposit via the double-entry Ledger system.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         if not mock_finance_enabled():
@@ -177,7 +178,7 @@ class WithdrawView(APIView):
     POST /api/wallet/withdraw
     Creates a withdrawal request and reserves funds via Ledger.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         # Creating a withdrawal request only locks the caller's own
@@ -344,7 +345,7 @@ class LinkWeb3View(APIView):
     POST /api/wallet/link-web3
     Links web3 eth and sol addresses.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         account, error = require_own_account(
@@ -376,7 +377,7 @@ class WalletTransferView(APIView):
     POST /api/wallet/transfer
     Transfers funds internally between spot, futures, and earn wallets.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         account, error = require_own_account(

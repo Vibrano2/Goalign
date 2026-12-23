@@ -27,6 +27,12 @@ def register(client, email, password=STRONG_PASSWORD, **extra):
     )
 
 
+def mark_verified(email):
+    AccountSecurity.objects.update_or_create(
+        account=GoalignAccount.objects.get(email=email),
+        defaults={'email_verified': True})
+
+
 class RbacPermissionTests(TestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
@@ -201,6 +207,8 @@ class ApiAuthorizationTests(TestCase):
             self.assertEqual(response.status_code, 201, response.data)
             self.tokens[name] = response.data['access']
             self.accounts[name] = response.data['user']['id']
+        mark_verified('admin@example.com')
+        mark_verified('b@example.com')
 
     def auth(self, name):
         self.client.credentials(
@@ -265,6 +273,8 @@ class ApiAuthorizationTests(TestCase):
         GoalignAccount.objects.filter(id=self.accounts['admin']).update(
             is_admin=True
         )
+        mark_verified('admin@example.com')
+        mark_verified('b@example.com')
         self.auth('admin')
         response = self.client.get('/api/admin/users')
         self.assertEqual(response.status_code, 200)
@@ -310,6 +320,8 @@ class AdminDashboardApiTests(TestCase):
         GoalignAccount.objects.filter(id=self.accounts['admin']).update(
             is_admin=True
         )
+        mark_verified('admin@example.com')
+        mark_verified('b@example.com')
         self.client.credentials(
             HTTP_AUTHORIZATION=f"Bearer {self.tokens['admin']}"
         )
@@ -548,6 +560,7 @@ class AuthHardeningTests(TestCase):
     def test_send_otp_delivery_failure_surfaces_and_allows_retry(self):
         tokens = register(self.client, 'mailfail@example.com').data
         self._auth(tokens)
+        self._backdate_cooldowns('mailfail@example.com')
         with patch('apps.authentication.verification.send_mail',
                    side_effect=OSError('smtp down')):
             response = self.client.post(
@@ -562,6 +575,7 @@ class AuthHardeningTests(TestCase):
     def test_otp_purpose_separation(self):
         tokens = register(self.client, 'purpose@example.com').data
         self._auth(tokens)
+        self._backdate_cooldowns('purpose@example.com')
         sent = self.client.post('/api/auth/email/send-otp', {}, format='json')
         self.assertEqual(sent.status_code, 200, sent.data)
         self.assertNotIn('dev_otp', sent.data)
@@ -798,6 +812,7 @@ class AuthHardeningTests(TestCase):
         tokens = register(self.client, 'admin2fa@example.com').data
         GoalignAccount.objects.filter(
             id=tokens['user']['id']).update(is_admin=True)
+        mark_verified('admin2fa@example.com')
         secret = self._enable_2fa(tokens)
         self._auth(tokens)
         body = {'asset': 'USDT', 'network': 'TRC20',
@@ -861,3 +876,87 @@ class RefreshThrottleTests(TestCase):
                 '/api/auth/refresh', {'refresh': refresh}, format='json')
             self.assertEqual(response.status_code, 200, response.data)
             refresh = response.data['refresh']
+
+
+class MandatoryEmailOtpTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        mail.outbox = []
+        self.client = APIClient()
+
+    def _code_from_mail(self):
+        self.assertTrue(mail.outbox)
+        m = re.search(r'(\d{6})', mail.outbox[-1].body)
+        self.assertIsNotNone(m)
+        return m.group(1)
+
+    def test_register_sends_otp_and_unverified_blocked(self):
+        r = register(self.client, 'gate@example.com')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertFalse(r.data['user']['email_verified'])
+        self.assertTrue(r.data['verification_email_sent'])
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['gate@example.com'])
+        code = self._code_from_mail()
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {r.data['access']}")
+        # Read-only allowed
+        self.assertEqual(self.client.get('/api/auth/me').status_code, 200)
+        self.assertFalse(
+            self.client.get('/api/auth/me').data['email_verified'])
+        # Money actions blocked
+        for path, body in [
+            ('/api/wallet/deposit/manual',
+             {'asset': 'BTC', 'network': 'BTC', 'amount': '0.1'}),
+            ('/api/wallet/withdraw',
+             {'asset': 'USDT', 'amount': '10', 'network': 'TRC20',
+              'address': 'TA4Y62o6YC2Zsck9rZVGTvqW1AQ7X9zTnj'}),
+            ('/api/trade/order',
+             {'symbol': 'BTCUSDT', 'side': 'buy', 'type': 'market',
+              'amount': '0.001'}),
+            ('/api/kyc/request', {}),
+        ]:
+            resp = self.client.post(path, body, format='json')
+            self.assertEqual(resp.status_code, 403, (path, resp.data))
+            self.assertEqual(
+                resp.data.get('code'), 'email_verification_required',
+                (path, resp.data))
+        # Wrong code fails, right code verifies, then gate opens
+        wrong = '000000' if code != '000000' else '111111'
+        self.assertEqual(self.client.post(
+            '/api/auth/email/verify-otp', {'code': wrong},
+            format='json').status_code, 400)
+        ok = self.client.post(
+            '/api/auth/email/verify-otp', {'code': code}, format='json')
+        self.assertEqual(ok.status_code, 200, ok.data)
+        self.assertTrue(ok.data['security']['email_verified'])
+        resp = self.client.post(
+            '/api/trade/order',
+            {'symbol': 'BTCUSDT', 'side': 'buy', 'type': 'market',
+             'amount': '0.001'}, format='json')
+        self.assertNotEqual(resp.data.get('code'),
+                            'email_verification_required')
+
+    def test_resend_cooldown_and_expired_code(self):
+        r = register(self.client, 'cool@example.com')
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {r.data['access']}")
+        # Register just sent one: immediate resend is cooldown 429
+        resp = self.client.post('/api/auth/email/send-otp', {},
+                                format='json')
+        self.assertEqual(resp.status_code, 429, resp.data)
+        code = self._code_from_mail()
+        AccountSecurity.objects.filter(
+            account__email='cool@example.com').update(
+            email_verify_otp_expires_at=timezone.now() - timedelta(minutes=1))
+        resp = self.client.post('/api/auth/email/verify-otp',
+                                {'code': code}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.data)
+
+    def test_register_email_failure_still_creates_account(self):
+        with patch('apps.authentication.verification.send_mail',
+                   side_effect=Exception('smtp down')):
+            r = register(self.client, 'failmail@example.com')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertFalse(r.data['verification_email_sent'])
+        self.assertIn('verification_email_error', r.data)

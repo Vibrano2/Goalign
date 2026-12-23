@@ -15,6 +15,9 @@ import Profile from './account/Profile';
 import Login from './auth/Login';
 import Register from './auth/Register';
 import ForgotPassword from './auth/ForgotPassword';
+import VerifyEmail from './auth/VerifyEmail';
+import useAuthStore from './store/useAuthStore';
+import { Navigate } from 'react-router-dom';
 import Admin from './admin/Admin';
 import KYC from './account/KYC';
 import Yields from './earn/Yields';
@@ -38,6 +41,14 @@ function isAdminSubdomain() {
   return host === 'admin.goaling.us' || host.startsWith('admin.');
 }
 
+function HomeGate() {
+  const { user, loading } = useAuthStore();
+  if (!loading && user && !user.email_verified) {
+    return <Navigate to="/verify-email" replace />;
+  }
+  return <Home />;
+}
+
 function App() {
   if (isAdminSubdomain()) {
     return (
@@ -48,6 +59,7 @@ function App() {
             <Routes>
               <Route path="/login" element={<Login />} />
               <Route path="/forgot-password" element={<ForgotPassword />} />
+              <Route path="/verify-email" element={<VerifyEmail />} />
               <Route path="/" element={<ProtectedRoute requireAdmin><Admin /></ProtectedRoute>} />
               <Route path="*" element={<ProtectedRoute requireAdmin><Admin /></ProtectedRoute>} />
             </Routes>
@@ -64,7 +76,7 @@ function App() {
           <Navigation />
           <main className="flex-1">
             <Routes>
-              <Route path="/" element={<Home />} />
+              <Route path="/" element={<HomeGate />} />
               
               {/* Protected Routes */}
               <Route path="/trade" element={<ProtectedRoute><Trade /></ProtectedRoute>} />
@@ -85,6 +97,7 @@ function App() {
               {/* Public Auth Routes */}
               <Route path="/login" element={<Login />} />
               <Route path="/register" element={<Register />} />
+              <Route path="/verify-email" element={<VerifyEmail />} />
               <Route path="/forgot-password" element={<ForgotPassword />} />
               
               {/* Static Pages */}

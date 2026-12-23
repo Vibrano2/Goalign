@@ -9,7 +9,7 @@ from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.authentication.models import GoalignAccount
+from apps.authentication.models import AccountSecurity, GoalignAccount
 from apps.trading.models import Order, P2PAd, P2POrder, Stake
 from apps.wallets.models import Balance
 
@@ -21,6 +21,9 @@ def register(client, email):
         '/api/auth/register',
         {'email': email, 'password': PASSWORD}, format='json')
     assert response.status_code == 201, response.data
+    AccountSecurity.objects.update_or_create(
+        account_id=response.data['user']['id'],
+        defaults={'email_verified': True})  # mark_verified fixture
     return response.data
 
 
