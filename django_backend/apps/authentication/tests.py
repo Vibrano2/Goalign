@@ -561,7 +561,7 @@ class AuthHardeningTests(TestCase):
         tokens = register(self.client, 'mailfail@example.com').data
         self._auth(tokens)
         self._backdate_cooldowns('mailfail@example.com')
-        with patch('apps.authentication.verification.send_mail',
+        with patch('apps.authentication.verification.EmailMultiAlternatives.send',
                    side_effect=OSError('smtp down')):
             response = self.client.post(
                 '/api/auth/email/send-otp', {}, format='json')
@@ -571,6 +571,32 @@ class AuthHardeningTests(TestCase):
             '/api/auth/email/send-otp', {}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
         self.assertTrue(mail.outbox)
+
+    def test_otp_email_html_logo_and_text_fallback(self):
+        register(self.client, 'htmlemail@example.com')
+        msg = mail.outbox[-1]
+        code = self._code_from_mail()
+        self.assertIn(code, msg.body)
+        self.assertEqual(msg.subject, 'Goalign Email Verification Code')
+        html_parts = [c for c, m in msg.alternatives if m == 'text/html']
+        self.assertEqual(len(html_parts), 1)
+        html = html_parts[0]
+        self.assertIn('https://goaling.us/logo.png', html)
+        self.assertIn('alt="Goalign"', html)
+        self.assertIn(code, html)
+        self.assertIn('10 minutes', html)
+        self.assertIn('never share this code', html)
+        self.assertIn('#03045E', html)
+        self.assertIn('#00B4D8', html)
+        # Password-reset email is branded the same way.
+        self._forgot('htmlemail@example.com')
+        reset = mail.outbox[-1]
+        self.assertEqual(reset.subject, 'Goalign Password Reset Code')
+        reset_html = [c for c, m in reset.alternatives
+                      if m == 'text/html'][0]
+        self.assertIn('https://goaling.us/logo.png', reset_html)
+        self.assertIn(self._code_from_mail(), reset_html)
+        self.assertIn(self._code_from_mail(), reset.body)
 
     def test_otp_purpose_separation(self):
         tokens = register(self.client, 'purpose@example.com').data
@@ -954,7 +980,7 @@ class MandatoryEmailOtpTests(TestCase):
         self.assertEqual(resp.status_code, 400, resp.data)
 
     def test_register_email_failure_still_creates_account(self):
-        with patch('apps.authentication.verification.send_mail',
+        with patch('apps.authentication.verification.EmailMultiAlternatives.send',
                    side_effect=Exception('smtp down')):
             r = register(self.client, 'failmail@example.com')
         self.assertEqual(r.status_code, 201, r.data)

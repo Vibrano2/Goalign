@@ -18,6 +18,7 @@ import base64
 import hashlib
 import hmac
 import logging
+import os
 import secrets
 import struct
 import time
@@ -25,7 +26,7 @@ from datetime import timedelta
 from urllib.parse import quote
 
 from django.conf import settings
-from django.core.mail import send_mail
+from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
@@ -61,6 +62,10 @@ _OTP_EMAIL = {
         'Your Goalign email verification code is: {code}\n\n'
         'This code expires in 10 minutes. If you did not request it, '
         'you can ignore this email.',
+        'Verify your email address',
+        'Use this code to verify your email address and finish '
+        'setting up your Goalign account.',
+        'If you did not request it, you can ignore this email.',
     ),
     PURPOSE_PASSWORD_RESET: (
         'Goalign Password Reset Code',
@@ -68,8 +73,59 @@ _OTP_EMAIL = {
         'This code expires in 10 minutes. If you did not request a '
         'password reset, you can ignore this email; your password '
         'will not change.',
+        'Reset your password',
+        'Use this code to reset your Goalign password.',
+        'If you did not request a password reset, you can ignore '
+        'this email; your password will not change.',
     ),
 }
+
+
+def _logo_url():
+    return (getattr(settings, 'EMAIL_LOGO_URL', '')
+            or os.environ.get('EMAIL_LOGO_URL')
+            or 'https://goaling.us/logo.png')
+
+
+def _otp_html(heading, purpose_line, code, ignore_line):
+    logo = _logo_url()
+    return f'''<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{heading} - Goalign</title></head>
+<body style="margin:0;padding:0;background-color:#eef2f7;font-family:Arial,Helvetica,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#eef2f7;padding:24px 12px;">
+<tr><td align="center">
+<table role="presentation" width="560" cellpadding="0" cellspacing="0" style="width:100%;max-width:560px;background-color:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #dbe4ef;">
+<tr><td align="center" style="background-color:#03045E;padding:28px 24px 24px 24px;border-bottom:4px solid #00B4D8;">
+<img src="{logo}" alt="Goalign" width="200" style="display:block;width:200px;max-width:70%;height:auto;border:0;">
+</td></tr>
+<tr><td style="padding:32px 32px 8px 32px;color:#0f1e3d;">
+<h1 style="margin:0 0 12px 0;font-size:24px;line-height:1.25;color:#03045E;">{heading}</h1>
+<p style="margin:0 0 8px 0;font-size:15px;line-height:1.6;color:#334155;">Hello,</p>
+<p style="margin:0;font-size:15px;line-height:1.6;color:#334155;">{purpose_line}</p>
+</td></tr>
+<tr><td align="center" style="padding:24px 32px 8px 32px;">
+<table role="presentation" cellpadding="0" cellspacing="0"><tr>
+<td align="center" style="background-color:#eef6fb;border:1px solid #bfe3f2;border-radius:12px;padding:18px 28px;">
+<span style="font-family:'Courier New',Courier,monospace;font-size:36px;font-weight:bold;letter-spacing:10px;color:#03045E;">{code}</span>
+</td></tr></table>
+<p style="margin:14px 0 0 0;font-size:13px;color:#64748b;">This code expires in <strong>10 minutes</strong>.</p>
+</td></tr>
+<tr><td style="padding:20px 32px 28px 32px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+<td style="background-color:#fff8e6;border-left:4px solid #00B4D8;border-radius:8px;padding:14px 16px;font-size:13px;line-height:1.6;color:#475569;">
+<strong style="color:#03045E;">Keep it secret:</strong> never share this code with anyone. Goalign will never ask you for it. {ignore_line}
+</td></tr></table>
+</td></tr>
+<tr><td align="center" style="background-color:#03045E;padding:18px 24px;">
+<p style="margin:0;font-size:12px;line-height:1.6;color:#cbd5e1;">Goalign &middot; <a href="https://goaling.us" style="color:#00B4D8;text-decoration:none;">goaling.us</a></p>
+</td></tr>
+</table>
+</td></tr></table>
+</body></html>'''
 
 
 def get_or_create_security(account):
@@ -198,8 +254,10 @@ def issue_and_send_otp(account, purpose):
         setattr(sec, last_sent_f, now)
         sec.save(update_fields=[hash_f, expires_f, attempts_f, last_sent_f,
                                 'updated_at'])
-    subject, body = _OTP_EMAIL[purpose]
-    if not _send_email(account.email, subject, body.format(code=code)):
+    subject, body, heading, purpose_line, ignore_line = _OTP_EMAIL[purpose]
+    html = _otp_html(heading, purpose_line, code, ignore_line)
+    if not _send_email(account.email, subject, body.format(code=code),
+                       html=html):
         # Delivery failed: clear the code + cooldown so the user can
         # retry immediately instead of waiting out the resend window
         # for a code that never arrived.
@@ -266,11 +324,15 @@ def consume_otp(account, purpose, code):
 
 # ------------------------------------------------------- email / tokens
 
-def _send_email(recipient, subject, message):
+def _send_email(recipient, subject, message, html=None):
     from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', '') or 'noreply@goaling.us'
     try:
-        send_mail(subject=subject, message=message, from_email=from_email,
-                  recipient_list=[recipient], fail_silently=False)
+        email = EmailMultiAlternatives(
+            subject=subject, body=message, from_email=from_email,
+            to=[recipient])
+        if html:
+            email.attach_alternative(html, 'text/html')
+        email.send(fail_silently=False)
         return True
     except Exception:
         # Delivery failure must not leak account existence via the API
