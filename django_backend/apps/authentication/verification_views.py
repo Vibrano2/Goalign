@@ -106,7 +106,14 @@ class SendEmailOtpView(APIView):
                 'message': 'Email is already verified.',
                 'security': serialize_security(sec, account),
             })
-        if not issue_and_send_otp(account, PURPOSE_EMAIL_VERIFY):
+        result = issue_and_send_otp(account, PURPOSE_EMAIL_VERIFY)
+        if result is None:
+            return Response(
+                {'error': 'We could not send the verification email. '
+                          'Please try again in a moment.'},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        if not result:
             return Response(
                 {'error': 'A verification code was sent recently. '
                           'Wait a minute before requesting another.'},

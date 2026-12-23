@@ -178,7 +178,8 @@ def issue_and_send_otp(account, purpose):
 
     Returns True if a code was sent, False if the per-account resend
     cooldown suppressed re-issue (the previously issued code, if any,
-    stays valid). The plaintext code never leaves this function except
+    stays valid), or None if email delivery failed (code cleared,
+    retry allowed immediately). The plaintext code never leaves this function except
     in the email itself; it is never returned to API callers.
     """
     hash_f, expires_f, attempts_f, last_sent_f = _OTP_FIELDS[purpose]
@@ -198,7 +199,17 @@ def issue_and_send_otp(account, purpose):
         sec.save(update_fields=[hash_f, expires_f, attempts_f, last_sent_f,
                                 'updated_at'])
     subject, body = _OTP_EMAIL[purpose]
-    _send_email(account.email, subject, body.format(code=code))
+    if not _send_email(account.email, subject, body.format(code=code)):
+        # Delivery failed: clear the code + cooldown so the user can
+        # retry immediately instead of waiting out the resend window
+        # for a code that never arrived.
+        with transaction.atomic():
+            sec = (AccountSecurity.objects.select_for_update()
+                   .get(account=account))
+            fields = _clear_otp(sec, purpose)
+            setattr(sec, last_sent_f, None)
+            sec.save(update_fields=fields + [last_sent_f, 'updated_at'])
+        return None
     return True
 
 
@@ -256,14 +267,16 @@ def consume_otp(account, purpose, code):
 # ------------------------------------------------------- email / tokens
 
 def _send_email(recipient, subject, message):
-    from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', 'noreply@goalign.us')
+    from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', '') or 'noreply@goaling.us'
     try:
         send_mail(subject=subject, message=message, from_email=from_email,
                   recipient_list=[recipient], fail_silently=False)
+        return True
     except Exception:
         # Delivery failure must not leak account existence via the API
         # response; log it so operators can see broken mail config.
         logger.exception('Failed to send email to %s (%s)', recipient, subject)
+        return False
 
 
 def notify_password_changed(account):

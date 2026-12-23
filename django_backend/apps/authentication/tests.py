@@ -1,5 +1,6 @@
 import re
 import time
+from unittest.mock import patch
 from datetime import timedelta
 
 from django.contrib.auth.models import Group, User
@@ -543,6 +544,20 @@ class AuthHardeningTests(TestCase):
         # Password unchanged.
         self.assertEqual(
             self._login('brute@example.com').status_code, 200)
+
+    def test_send_otp_delivery_failure_surfaces_and_allows_retry(self):
+        tokens = register(self.client, 'mailfail@example.com').data
+        self._auth(tokens)
+        with patch('apps.authentication.verification.send_mail',
+                   side_effect=OSError('smtp down')):
+            response = self.client.post(
+                '/api/auth/email/send-otp', {}, format='json')
+        self.assertEqual(response.status_code, 502, response.data)
+        # No cooldown lockout for a code that never arrived: retry works.
+        response = self.client.post(
+            '/api/auth/email/send-otp', {}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(mail.outbox)
 
     def test_otp_purpose_separation(self):
         tokens = register(self.client, 'purpose@example.com').data
