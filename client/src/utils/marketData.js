@@ -1,8 +1,9 @@
 // Chart history via the Goalign backend market-data proxy
 // (GET /api/market/kline), which forwards one allowlisted Bybit
-// public endpoint. The old `/bybit-api/...` path only existed as a
-// Vite dev-server proxy; in production it returned index.html and
-// crashed the Trade/Futures pages parsing HTML as JSON.
+// public endpoint and falls back to OKX public candles when Bybit
+// is unreachable from the server. The old `/bybit-api/...` path
+// only existed as a Vite dev-server proxy; in production it
+// returned index.html and crashed the Trade/Futures pages parsing HTML as JSON.
 import { API_BASE_URL } from './api.js';
 
 /**

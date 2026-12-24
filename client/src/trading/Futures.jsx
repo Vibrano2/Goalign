@@ -208,6 +208,19 @@ const Futures = () => {
       fetchKlines('linear', symbol, interval)
         .then(list => {
           if (list.length > 0) {
+            // Seed the displayed price from the latest real candle
+            // so it is not stuck at 0.00 if the live ticker
+            // WebSocket is unreachable.
+            const latestClose = parseFloat(list[0][4]);
+            if (Number.isFinite(latestClose) && latestClose > 0) {
+              const formattedPrice = latestClose >= 1
+                ? latestClose.toFixed(2)
+                : latestClose.toPrecision(4);
+              setTicker(prev => prev.p === '0.00'
+                ? { ...prev, p: formattedPrice }
+                : prev);
+            }
+
             // Bybit returns newest to oldest, we need oldest to newest
             const reversedList = [...list].reverse();
             const formattedData = reversedList.map(d => {

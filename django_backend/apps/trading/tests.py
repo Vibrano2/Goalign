@@ -403,7 +403,9 @@ class MarketKlineProxyTests(TestCase):
     def test_upstream_failure_is_502_not_crash(self):
         from unittest.mock import patch
         with patch('apps.trading.market.fetch_bybit_kline',
-                   return_value=None):
+                   return_value=None), \
+                patch('apps.trading.market.fetch_okx_kline',
+                      return_value=None):
             response = self.client.get(self.URL, {
                 'category': 'linear', 'symbol': 'BTCUSDT',
                 'interval': '1'})
@@ -413,8 +415,32 @@ class MarketKlineProxyTests(TestCase):
     def test_upstream_error_code_is_502(self):
         from unittest.mock import patch
         with patch('apps.trading.market.fetch_bybit_kline',
-                   return_value={'retCode': 10001, 'retMsg': 'bad'}):
+                   return_value={'retCode': 10001, 'retMsg': 'bad'}), \
+                patch('apps.trading.market.fetch_okx_kline',
+                      return_value=None):
             response = self.client.get(self.URL, {
                 'category': 'spot', 'symbol': 'NOPEUSDT',
                 'interval': '1'})
         self.assertEqual(response.status_code, 502)
+
+    def test_okx_fallback_when_bybit_unavailable(self):
+        from unittest.mock import patch
+        okx_payload = {'retCode': 0, 'result': {'list': [
+            ['1700000000000', '1', '2', '0.5', '1.5', '10', '15']]}}
+        with patch('apps.trading.market.fetch_bybit_kline',
+                   return_value=None), \
+                patch('apps.trading.market.fetch_okx_kline',
+                      return_value=okx_payload) as okx:
+            response = self.client.get(self.URL, {
+                'category': 'spot', 'symbol': 'BTCUSDT',
+                'interval': '60'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['result']['list'][0][4], '1.5')
+        okx.assert_called_once_with('spot', 'BTCUSDT', '60', 200)
+
+    def test_okx_inst_id_mapping(self):
+        from apps.trading.market import _okx_inst_id
+        self.assertEqual(_okx_inst_id('spot', 'BTCUSDT'), 'BTC-USDT')
+        self.assertEqual(
+            _okx_inst_id('linear', 'ETHUSDT'), 'ETH-USDT-SWAP')
+        self.assertIsNone(_okx_inst_id('spot', 'BTC'))

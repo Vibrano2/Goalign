@@ -345,7 +345,24 @@ const Trade = () => {
       fetchKlines('spot', symbol, interval)
         .then(list => {
           const data = [...list].reverse();
-          
+
+          // Seed the displayed price from the latest real candle so
+          // the header is not stuck at 0.00 if the live ticker
+          // WebSocket is unreachable. The WebSocket overwrites this
+          // as soon as it delivers a ticker.
+          if (list.length > 0) {
+            const latestClose = parseFloat(list[0][4]);
+            if (Number.isFinite(latestClose) && latestClose > 0) {
+              const formattedPrice = latestClose >= 1
+                ? latestClose.toFixed(2)
+                : latestClose.toPrecision(4);
+              setTicker(prev => prev.p === '0.00'
+                ? { ...prev, p: formattedPrice }
+                : prev);
+              setPrice(prev => prev === '0.00' ? formattedPrice : prev);
+            }
+          }
+
           if (chartType === 'Baseline' && data.length > 0) {
             series.applyOptions({
               baseValue: { type: 'price', price: parseFloat(data[0][4]) }
