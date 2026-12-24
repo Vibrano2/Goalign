@@ -25,6 +25,8 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
   const { user } = useAuthStore();
   const [channels, setChannels] = useState([]);
   const [deposits, setDeposits] = useState([]);
+  const [channelsLoading, setChannelsLoading] = useState(true);
+  const [channelsError, setChannelsError] = useState('');
   const preselected =
     initialAsset && ASSET_DEFAULT_NETWORK[initialAsset] ? initialAsset : 'BTC';
   const [asset, setAsset] = useState(preselected);
@@ -65,23 +67,37 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
     }
   };
 
-  const loadManualDeposits = async () => {
+  const loadManualDeposits = async (attempt = 0) => {
     const token = getAccessToken();
-    if (!token) return;
+    if (!token) {
+      // Session may still be restoring; retry briefly instead of
+      // flashing "Coming soon" for coins that have an address.
+      if (attempt < 5) {
+        setTimeout(() => loadManualDeposits(attempt + 1), 800);
+      } else {
+        setChannelsLoading(false);
+        setChannelsError('Could not load deposit addresses. Please retry.');
+      }
+      return;
+    }
     try {
       const res = await fetch(`${API_BASE_URL}/api/wallet/deposit/manual`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        setError(errData.detail || errData.error || 'Could not load deposit addresses.');
-        return;
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setChannels(data.channels || []);
       setDeposits(data.deposits || []);
+      setChannelsError('');
+      setChannelsLoading(false);
     } catch (err) {
       console.error('Failed to load manual deposits:', err);
+      if (attempt < 3) {
+        setTimeout(() => loadManualDeposits(attempt + 1), 1000 * (attempt + 1));
+      } else {
+        setChannelsLoading(false);
+        setChannelsError('Could not load deposit addresses. Please retry.');
+      }
     }
   };
 
@@ -163,7 +179,9 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
         Deposit Crypto
       </h3>
       <p className="text-xs text-secondary mb-4">
-        {isShared
+        {channelsLoading
+          ? 'Loading your deposit address…'
+          : isShared
           ? 'Send funds to the address below, then tell us the amount and a reference. Your deposit will appear in your balance after validation.'
           : "Send funds to your unique deposit address below — that's it. Your deposit is detected automatically and credited after 3 confirmations, for the amount actually received. No transaction ID needed."}
       </p>
@@ -202,6 +220,21 @@ export default function ManualDepositPanel({ initialAsset } = {}) {
               </div>
             )}
           </div>
+        </div>
+      ) : channelsLoading ? (
+        <div className="mb-4 p-3 rounded-lg bg-blue-50 border border-blue-100 text-xs text-secondary font-medium">
+          Loading deposit address…
+        </div>
+      ) : channelsError ? (
+        <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium flex items-center justify-between gap-3">
+          <span>{channelsError}</span>
+          <button
+            type="button"
+            onClick={() => { setChannelsLoading(true); loadManualDeposits(); }}
+            className="shrink-0 bg-primary text-white px-3 py-1.5 rounded font-semibold hover:opacity-90 transition"
+          >
+            Retry
+          </button>
         </div>
       ) : (
         <div className="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800 font-medium">
