@@ -29,7 +29,7 @@ const Navigation = () => {
         <div className="flex items-center justify-between h-16">
           <div className="flex items-center space-x-4 lg:space-x-8">
             <Link to="/" className="flex items-center shrink-0">
-              <img src="/logo.svg" alt="Goalign" className="h-10 lg:h-12" />
+              <img src="/logo.svg?v=20261227" alt="Goalign" className="h-10 lg:h-12" />
             </Link>
             
             <div className="hidden lg:flex items-center space-x-2 xl:space-x-3 text-[13px] xl:text-sm font-medium whitespace-nowrap">

@@ -9,7 +9,7 @@ const Footer = () => {
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8 mb-12">
           <div className="col-span-1 md:col-span-1">
             <Link to="/" className="inline-block mb-6">
-              <img src="/logo.svg" alt="Goalign" className="h-10 opacity-90 hover:opacity-100 transition" />
+              <img src="/logo.svg?v=20261227" alt="Goalign" className="h-10 opacity-90 hover:opacity-100 transition" />
             </Link>
             <p className="text-sm text-white/60 mb-8 leading-relaxed pr-4">
               Empowering global trading with seamless access to digital assets, staking, and advanced market tools.

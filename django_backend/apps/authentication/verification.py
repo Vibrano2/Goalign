@@ -84,7 +84,7 @@ _OTP_EMAIL = {
 def _logo_url():
     return (getattr(settings, 'EMAIL_LOGO_URL', '')
             or os.environ.get('EMAIL_LOGO_URL')
-            or 'https://goaling.us/logo.png')
+            or 'https://goaling.us/logo.png?v=20261227')
 
 
 def _otp_html(heading, purpose_line, code, ignore_line):
