@@ -40,7 +40,7 @@ class LedgerTransactionAdmin(admin.ModelAdmin):
 
     def ref_formatted(self, obj):
         val = obj.reference_id or '-'
-        return format_html('<span style="font-family: \'JetBrains Mono\', monospace; font-size: 11px; color: #475569;" title="{}">{}</span>', val, (val[:20] + '...') if len(val) > 20 else val)
+        return format_html('<span style="font-family: \'JetBrains Mono\', monospace; font-size: 11px; color: var(--text-muted);" title="{}">{}</span>', val, (val[:20] + '...') if len(val) > 20 else val)
     ref_formatted.short_description = "Reference ID"
 
     def investigate_link(self, obj):
@@ -82,7 +82,7 @@ class LedgerEntryAdmin(admin.ModelAdmin):
     amount_formatted.short_description = "Amount"
 
     def account_badge(self, obj):
-        return format_html('<span style="background: rgba(100, 116, 139, 0.1); color: #475569; font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 11px;">{}</span>', obj.account_type)
+        return format_html('<span style="background: rgba(100, 116, 139, 0.1); color: var(--text-muted); font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 11px;">{}</span>', obj.account_type)
     account_badge.short_description = "Account"
 
     def has_add_permission(self, request):
@@ -104,7 +104,7 @@ class IdempotencyKeyAdmin(admin.ModelAdmin):
 
     def key_formatted(self, obj):
         val = obj.idempotency_key
-        return format_html('<span style="font-family: \'JetBrains Mono\', monospace; font-size: 11px; color: #475569;" title="{}">{}...</span>', val, val[:24])
+        return format_html('<span style="font-family: \'JetBrains Mono\', monospace; font-size: 11px; color: var(--text-muted);" title="{}">{}...</span>', val, val[:24])
     key_formatted.short_description = "Idempotency Key"
 
     def has_add_permission(self, request):

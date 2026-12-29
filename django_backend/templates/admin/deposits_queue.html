@@ -1,0 +1,181 @@
+{% extends "admin/base_site.html" %}
+{% load i18n static %}
+
+{% block breadcrumbs %}
+  <span class="crumb-sep">/</span>
+  <span class="crumb-current">Deposits Queue</span>
+{% endblock %}
+
+{% block content %}
+<div class="queue-page-container">
+
+  <div class="queue-header-row">
+    <div>
+      <h1 class="queue-title">Deposits Queue</h1>
+      <p class="queue-subtitle">Validate deposits before they credit. A supplied transaction ID is verified on-chain and credits the on-chain amount at 3 confirmations.</p>
+    </div>
+    <div class="queue-filter-group">
+      <a href="?status=pending" class="filter-pill {% if status_filter == 'pending' %}active{% endif %}">Pending ({{ pending_count }})</a>
+      <a href="?status=approved" class="filter-pill {% if status_filter == 'approved' %}active{% endif %}">Approved ({{ approved_count }})</a>
+      <a href="?status=rejected" class="filter-pill {% if status_filter == 'rejected' %}active{% endif %}">Rejected ({{ rejected_count }})</a>
+      <a href="?status=all" class="filter-pill {% if status_filter == 'all' %}active{% endif %}">All</a>
+    </div>
+  </div>
+
+  <div class="fintech-card">
+    <div class="table-wrapper">
+      <table class="fintech-table">
+        <thead>
+          <tr>
+            <th>Account</th>
+            <th>Asset / Network</th>
+            <th>Claimed Amount</th>
+            <th>Reference</th>
+            <th>Transaction ID</th>
+            <th>Verification</th>
+            <th>Status</th>
+            <th>Created</th>
+            <th style="text-align: right;">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for dep in deposits %}
+            <tr>
+              <td><span class="user-fullname">{{ dep.account.email }}</span></td>
+              <td>
+                <span class="badge badge-info">{{ dep.asset }}</span>
+                <span class="badge badge-neutral">{{ dep.network }}</span>
+              </td>
+              <td><span class="amount-val">{{ dep.amount }}</span></td>
+              <td>{{ dep.proof_note|default:"-" }}</td>
+              <td>
+                {% if dep.tx_reference %}
+                  <span class="hash-monospace" title="{{ dep.tx_reference }}">{{ dep.tx_reference|slice:":14" }}...</span>
+                {% else %}
+                  <span style="color: var(--text-subtle);">Not supplied</span>
+                {% endif %}
+              </td>
+              <td>{{ dep.get_verification_status_display }}{% if dep.confirmations %} ({{ dep.confirmations }} conf.){% endif %}</td>
+              <td>
+                {% if dep.status == 'approved' %}
+                  <span class="badge badge-success">APPROVED</span>
+                {% elif dep.status == 'pending' %}
+                  <span class="badge badge-warning">PENDING</span>
+                {% else %}
+                  <span class="badge badge-danger">REJECTED</span>
+                {% endif %}
+              </td>
+              <td>{{ dep.created_at|date:"Y-m-d H:i" }}</td>
+              <td style="text-align: right;">
+                {% if dep.status == 'pending' %}
+                  <div class="btn-group-sm" style="justify-content: flex-end;">
+                    <button type="button" class="btn-sm success" onclick="openApproveModal('{{ dep.id }}', '{{ dep.amount }} {{ dep.asset }} ({{ dep.account.email }})', '{{ dep.amount }}')">Approve</button>
+                    <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ dep.id }}', '{{ dep.amount }} {{ dep.asset }} ({{ dep.account.email }})')">Reject</button>
+                  </div>
+                {% else %}
+                  <span style="color: var(--text-subtle);">-</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="9" style="text-align: center; padding: 36px; color: var(--text-muted);">
+                <p>Nothing waiting. New requests will appear here.</p>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</div>
+
+<!-- Approve Modal -->
+<div class="fintech-modal-overlay" id="approve-modal">
+  <div class="fintech-modal-card">
+    <h3 style="font-size: 16px; font-weight: 700; color: var(--text-main); margin-bottom: 8px;">Approve Deposit</h3>
+    <p id="approve-label" style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;"></p>
+    <form method="POST" action="{% url 'admin:api_deposit_action' %}">
+      {% csrf_token %}
+      <input type="hidden" name="deposit_id" id="approve-deposit-id" value="">
+      <input type="hidden" name="action" value="approve">
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <div style="margin-bottom: 14px;">
+        <label for="approve-amount" style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Actual amount received</label>
+        <input type="text" inputmode="decimal" name="verified_amount" id="approve-amount" required style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px;">
+      </div>
+      <div style="margin-bottom: 14px;">
+        <label for="approve-txid" style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Transaction ID (optional)</label>
+        <input type="text" name="tx_reference" id="approve-txid" placeholder="Paste to verify on-chain" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px;">
+        <p style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">With a transaction ID, crediting requires on-chain verification at 3 confirmations and uses the on-chain amount.</p>
+      </div>
+      <div style="margin-bottom: 14px;">
+        <label for="approve-totp" style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Authenticator code (only if 2FA is enabled)</label>
+        <input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" name="totp_code" id="approve-totp" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px;">
+      </div>
+      <div style="margin-bottom: 16px;">
+        <label for="approve-note" style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Note (optional)</label>
+        <textarea name="reason" id="approve-note" rows="2" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; font-family: inherit;"></textarea>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">
+        <button type="button" class="btn-fintech btn-fintech-secondary" onclick="closeApproveModal()">Cancel</button>
+        <button type="submit" class="btn-fintech btn-fintech-success">Confirm Approval</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Reject Modal -->
+<div class="fintech-modal-overlay" id="reject-modal">
+  <div class="fintech-modal-card">
+    <h3 style="font-size: 16px; font-weight: 700; color: var(--danger-red); margin-bottom: 8px;">Reject Deposit</h3>
+    <p id="reject-label" style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;"></p>
+    <form method="POST" action="{% url 'admin:api_deposit_action' %}">
+      {% csrf_token %}
+      <input type="hidden" name="deposit_id" id="reject-deposit-id" value="">
+      <input type="hidden" name="action" value="reject">
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <div style="margin-bottom: 16px;">
+        <label for="reject-reason" style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Rejection reason</label>
+        <textarea name="reason" id="reject-reason" rows="3" required placeholder="Why is this deposit being rejected?" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; font-family: inherit;"></textarea>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">
+        <button type="button" class="btn-fintech btn-fintech-secondary" onclick="closeRejectModal()">Cancel</button>
+        <button type="submit" class="btn-fintech btn-fintech-danger">Confirm Rejection</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<style>
+  .queue-page-container { display: flex; flex-direction: column; gap: 20px; max-width: 1440px; margin: 0 auto; }
+  .queue-header-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+  .queue-title { font-size: 22px; font-weight: 800; color: var(--text-main); }
+  .queue-subtitle { font-size: 13px; color: var(--text-muted); }
+  .queue-filter-group { display: flex; background: var(--bg-surface-alt); border: 1px solid var(--border-color); border-radius: 8px; padding: 3px; gap: 2px; flex-wrap: wrap; }
+  .filter-pill { padding: 10px 14px; min-height: 44px; display: inline-flex; align-items: center; font-size: 12px; font-weight: 600; border-radius: 6px; color: var(--text-muted); text-decoration: none; }
+  .filter-pill:hover { color: var(--text-main); text-decoration: none; }
+  .filter-pill.active { background: var(--primary-blue); color: #FFFFFF; }
+</style>
+
+<script>
+function openApproveModal(depositId, label, amount) {
+  document.getElementById('approve-deposit-id').value = depositId;
+  document.getElementById('approve-label').innerText = "Deposit: " + label;
+  document.getElementById('approve-amount').value = amount;
+  document.getElementById('approve-modal').classList.add('open');
+}
+function closeApproveModal() {
+  document.getElementById('approve-modal').classList.remove('open');
+}
+function openRejectModal(depositId, label) {
+  document.getElementById('reject-deposit-id').value = depositId;
+  document.getElementById('reject-label').innerText = "Deposit: " + label;
+  document.getElementById('reject-modal').classList.add('open');
+}
+function closeRejectModal() {
+  document.getElementById('reject-modal').classList.remove('open');
+}
+</script>
+{% endblock %}

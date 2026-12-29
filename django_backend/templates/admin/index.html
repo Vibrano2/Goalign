@@ -1,6 +1,11 @@
 {% extends "admin/base_site.html" %}
 {% load i18n static %}
 
+{% block extrahead %}
+  {{ block.super }}
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+{% endblock %}
+
 {% block content %}
 <div class="dashboard-container">
 
@@ -9,8 +14,8 @@
        ======================================================================== -->
   <div class="dashboard-header">
     <div class="dashboard-title-group">
-      <h1 class="dashboard-title">Financial Control Center</h1>
-      <p class="dashboard-subtitle">Real-time ledger reconciliation, trading engine metrics, and operational review queues.</p>
+      <h1 class="dashboard-title">Dashboard</h1>
+      <p class="dashboard-subtitle">Superadmin owns money queues, ledger, audit and system settings. Day-to-day user support is in the <a href="https://admin.goaling.us" target="_blank" rel="noopener noreferrer">React admin</a>.</p>
     </div>
     <div class="dashboard-header-actions">
       <div class="timeframe-selector">
@@ -19,6 +24,9 @@
         <button type="button" class="timeframe-pill" data-range="30d">30D</button>
         <button type="button" class="timeframe-pill" data-range="ytd">YTD</button>
       </div>
+      <a href="{% url 'admin:deposits_queue' %}" class="btn-fintech btn-fintech-secondary">
+        Deposits Queue ({{ metrics.pending_deposits_count }})
+      </a>
       <a href="{% url 'admin:kyc_queue' %}" class="btn-fintech btn-fintech-secondary">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><polyline points="16 11 18 13 22 9"/>
@@ -34,6 +42,7 @@
     </div>
   </div>
 
+  <div id="pending-actions"></div>
   <!-- Operational Alerts (if any pending critical items) -->
   {% if operational_alerts %}
   <div class="alerts-stream">
@@ -48,154 +57,129 @@
           <span class="alert-heading">{{ alert.title }}</span>
           <span class="alert-desc">{{ alert.desc }}</span>
         </div>
-        <a href="{{ alert.link }}" class="alert-action-btn">Resolve Now &rarr;</a>
+        <a href="{{ alert.link }}" class="alert-action-btn">Open queue &rarr;</a>
       </div>
     {% endfor %}
   </div>
   {% endif %}
 
-  <!-- ========================================================================
-       THE 8 FINTECH KPI CARDS
-       ======================================================================== -->
+  <!-- Pending actions first, then money, then growth -->
   <div class="kpi-grid">
-    <!-- 1. Total Registered Users -->
-    <div class="kpi-card">
-      <div class="kpi-header">
-        <span class="kpi-label">Total Registered Users</span>
-        <span class="kpi-icon-pill blue">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-        </span>
-      </div>
-      <div class="kpi-value">{{ metrics.total_users|default:"0" }}</div>
+    <div class="kpi-card {% if metrics.pending_deposits_count > 0 %}border-warning{% endif %}">
+      <div class="kpi-header"><span class="kpi-label">Pending Deposits</span></div>
+      <div class="kpi-value">{{ metrics.pending_deposits_count|default:"0" }}</div>
       <div class="kpi-meta">
-        <span class="kpi-badge positive">+{{ metrics.users_30d }}</span>
-        <span class="kpi-subtext">Past 30 days (All-Time Accts)</span>
+        {% if metrics.pending_deposits_count > 0 %}
+          <a href="{% url 'admin:deposits_queue' %}" class="kpi-action-link">Review queue &rarr;</a>
+        {% else %}
+          <span class="kpi-badge positive">Nothing waiting</span>
+        {% endif %}
+        <span class="kpi-subtext">{% for row in metrics.pending_deposits_by_asset %}{{ row.amount }} {{ row.asset }}{% if not forloop.last %}, {% endif %}{% empty %}Claimed amounts by asset{% endfor %}</span>
       </div>
-      <div class="kpi-definition">Calculation: GoalignAccount.count()</div>
+      <div class="kpi-definition">Deposits awaiting validation</div>
     </div>
 
-    <!-- 2. Active Users & Traders -->
-    <div class="kpi-card">
-      <div class="kpi-header">
-        <span class="kpi-label">Active Traders (30D)</span>
-        <span class="kpi-icon-pill green">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-        </span>
-      </div>
-      <div class="kpi-value">{{ metrics.active_traders|default:"0" }}</div>
-      <div class="kpi-meta">
-        <span class="kpi-badge neutral">30-Day Window</span>
-        <span class="kpi-subtext">Active order book participants</span>
-      </div>
-      <div class="kpi-definition">Calculation: Unique users with orders/trades in 30d</div>
-    </div>
-
-    <!-- 3. Total Trading Volume -->
-    <div class="kpi-card">
-      <div class="kpi-header">
-        <span class="kpi-label">Total Trading Volume</span>
-        <span class="kpi-icon-pill purple">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-        </span>
-      </div>
-      <div class="kpi-value">${{ metrics.total_volume|default:"0.00" }}</div>
-      <div class="kpi-meta">
-        <span class="kpi-badge positive">24h: ${{ metrics.vol_24h }}</span>
-        <span class="kpi-subtext">Aggregated USD Notional</span>
-      </div>
-      <div class="kpi-definition">Calculation: &Sigma;(amount &times; price) on filled trades</div>
-    </div>
-
-    <!-- 4. Total Deposits & Withdrawals -->
-    <div class="kpi-card">
-      <div class="kpi-header">
-        <span class="kpi-label">Deposits vs Withdrawals</span>
-        <span class="kpi-icon-pill emerald">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="21"/></svg>
-        </span>
-      </div>
-      <div class="kpi-value">${{ metrics.total_deposits }} / ${{ metrics.total_withdrawals }}</div>
-      <div class="kpi-meta">
-        <span class="kpi-badge info">Inflow / Outflow</span>
-        <span class="kpi-subtext">Double-entry verified flows</span>
-      </div>
-      <div class="kpi-definition">Calculation: System ledger deposit debits vs completed payouts</div>
-    </div>
-
-    <!-- 5. Pending Withdrawal Requests -->
     <div class="kpi-card {% if metrics.pending_wds_count > 0 %}border-warning{% endif %}">
-      <div class="kpi-header">
-        <span class="kpi-label">Pending Withdrawals</span>
-        <span class="kpi-icon-pill amber">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-        </span>
-      </div>
-      <div class="kpi-value">{{ metrics.pending_wds_count }} <span class="kpi-subval">(${{ metrics.pending_wds_amount }})</span></div>
+      <div class="kpi-header"><span class="kpi-label">Pending Withdrawals</span></div>
+      <div class="kpi-value">{{ metrics.pending_wds_count|default:"0" }}</div>
       <div class="kpi-meta">
         {% if metrics.pending_wds_count > 0 %}
-          <a href="{% url 'admin:withdrawals_queue' %}" class="kpi-action-link">Review Queue &rarr;</a>
+          <a href="{% url 'admin:withdrawals_queue' %}" class="kpi-action-link">Review queue &rarr;</a>
         {% else %}
-          <span class="kpi-badge positive">All Clear</span>
+          <span class="kpi-badge positive">Nothing waiting</span>
         {% endif %}
-        <span class="kpi-subtext">USDT Value</span>
+        <span class="kpi-subtext">{% for row in metrics.pending_wds_by_asset %}{{ row.amount }} {{ row.asset }}{% if not forloop.last %}, {% endif %}{% empty %}Amounts by asset{% endfor %}</span>
       </div>
-      <div class="kpi-definition">Calculation: WithdrawalRequest.filter(status='pending')</div>
+      <div class="kpi-definition">Withdrawals awaiting review</div>
     </div>
 
-    <!-- 6. Pending KYC Applications -->
     <div class="kpi-card {% if metrics.pending_kyc_count > 0 %}border-info{% endif %}">
-      <div class="kpi-header">
-        <span class="kpi-label">Pending KYC Submissions</span>
-        <span class="kpi-icon-pill cyan">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><polyline points="16 11 18 13 22 9"/></svg>
-        </span>
-      </div>
-      <div class="kpi-value">{{ metrics.pending_kyc_count }}</div>
+      <div class="kpi-header"><span class="kpi-label">Pending KYC</span></div>
+      <div class="kpi-value">{{ metrics.pending_kyc_count|default:"0" }}</div>
       <div class="kpi-meta">
         {% if metrics.pending_kyc_count > 0 %}
-          <a href="{% url 'admin:kyc_queue' %}" class="kpi-action-link">Review Applicants &rarr;</a>
+          <a href="{% url 'admin:kyc_queue' %}" class="kpi-action-link">Review queue &rarr;</a>
         {% else %}
-          <span class="kpi-badge positive">Zero Backlog</span>
+          <span class="kpi-badge positive">Nothing waiting</span>
         {% endif %}
         <span class="kpi-subtext">of {{ metrics.total_kyc_submissions }} total</span>
       </div>
-      <div class="kpi-definition">Calculation: GoalignAccount.filter(kyc_status='pending')</div>
+      <div class="kpi-definition">Identity applications awaiting review</div>
     </div>
 
-    <!-- 7. Platform Revenue -->
-    <div class="kpi-card">
-      <div class="kpi-header">
-        <span class="kpi-label">Platform Revenue (Fees)</span>
-        <span class="kpi-icon-pill green">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-        </span>
+    <div class="kpi-card {% if metrics.disputed_p2p_count > 0 %}border-warning{% endif %}">
+      <div class="kpi-header"><span class="kpi-label">P2P Disputes</span></div>
+      <div class="kpi-value">{{ metrics.disputed_p2p_count|default:"0" }}</div>
+      <div class="kpi-meta">
+        {% if metrics.disputed_p2p_count > 0 %}
+          <a href="{% url 'admin:p2p_disputes' %}" class="kpi-action-link">Review queue &rarr;</a>
+        {% else %}
+          <span class="kpi-badge positive">Nothing waiting</span>
+        {% endif %}
+        <span class="kpi-subtext">Disputed P2P orders</span>
       </div>
+      <div class="kpi-definition">Orders flagged for review</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header"><span class="kpi-label">Deposits Credited</span></div>
+      <div class="kpi-value kpi-value-assets">{% for row in metrics.deposits_by_asset %}{{ row.amount }} {{ row.asset }}{% if not forloop.last %}<br>{% endif %}{% empty %}0{% endfor %}</div>
+      <div class="kpi-meta"><span class="kpi-subtext">Approved and credited, by asset</span></div>
+      <div class="kpi-definition">Credited deposit totals per coin</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header"><span class="kpi-label">Withdrawals Completed</span></div>
+      <div class="kpi-value kpi-value-assets">{% for row in metrics.withdrawals_by_asset %}{{ row.amount }} {{ row.asset }}{% if not forloop.last %}<br>{% endif %}{% empty %}0{% endfor %}</div>
+      <div class="kpi-meta"><span class="kpi-subtext">Completed payouts, by asset</span></div>
+      <div class="kpi-definition">Completed withdrawal totals per coin</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header"><span class="kpi-label">Platform Revenue</span></div>
       <div class="kpi-value">${{ metrics.platform_revenue|default:"0.00" }}</div>
       <div class="kpi-meta">
-        <span class="kpi-badge positive">Protocol Retained</span>
-        <span class="kpi-subtext">USDT Accumulated</span>
+        <span class="kpi-subtext">Trade fees ${{ metrics.trade_fees }} + VIP packages ${{ metrics.vip_revenue }}</span>
       </div>
-      <div class="kpi-definition">Calculation: &Sigma;(fee) collected across all trades</div>
+      <div class="kpi-definition">Fees and VIP sales combined</div>
     </div>
 
-    <!-- 8. Open Orders & Active Positions -->
     <div class="kpi-card">
-      <div class="kpi-header">
-        <span class="kpi-label">Open Orders & Positions</span>
-        <span class="kpi-icon-pill blue">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
-        </span>
-      </div>
-      <div class="kpi-value">{{ metrics.open_orders }} / {{ metrics.active_positions }}</div>
+      <div class="kpi-header"><span class="kpi-label">Trading Volume</span></div>
+      <div class="kpi-value">${{ metrics.total_volume|default:"0.00" }}</div>
       <div class="kpi-meta">
-        <span class="kpi-badge neutral">{{ metrics.total_risk_exposure }} Exposure Units</span>
-        <span class="kpi-subtext">Live engine state</span>
+        <span class="kpi-badge positive">24h: ${{ metrics.vol_24h }}</span>
+        <span class="kpi-subtext">Filled trade value</span>
       </div>
-      <div class="kpi-definition">Calculation: Order(status='open') + Position(status='open')</div>
+      <div class="kpi-definition">Amount times price on filled trades</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header"><span class="kpi-label">Registered Users</span></div>
+      <div class="kpi-value">{{ metrics.total_users|default:"0" }}</div>
+      <div class="kpi-meta">
+        <span class="kpi-badge positive">+{{ metrics.users_30d }}</span>
+        <span class="kpi-subtext">New in the past 30 days</span>
+      </div>
+      <div class="kpi-definition">All registered accounts</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header"><span class="kpi-label">Active Traders (30 days)</span></div>
+      <div class="kpi-value">{{ metrics.active_traders|default:"0" }}</div>
+      <div class="kpi-meta"><span class="kpi-subtext">Users who placed an order</span></div>
+      <div class="kpi-definition">Real count, zero when nobody traded</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-header"><span class="kpi-label">Open Orders / Positions</span></div>
+      <div class="kpi-value">{{ metrics.open_orders }} / {{ metrics.active_positions }}</div>
+      <div class="kpi-meta"><span class="kpi-subtext">Currently open</span></div>
+      <div class="kpi-definition">Open orders and active positions</div>
     </div>
   </div>
 
-  <!-- ========================================================================
+  <!-- ================================================================
        ANALYTICS CHARTS SECTION
        ======================================================================== -->
   <div class="charts-section-grid">
@@ -203,8 +187,8 @@
     <div class="chart-card chart-large">
       <div class="chart-header">
         <div>
-          <h2 class="chart-title">Trading Volume & Platform Revenue</h2>
-          <p class="chart-subtitle">Notional volume executed vs protocol fee generation across selected horizon.</p>
+          <h2 class="chart-title">Trading Volume and Revenue</h2>
+          <p class="chart-subtitle">Filled trade value and revenue (trade fees plus VIP) for the selected period.</p>
         </div>
         <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
           <div class="timeframe-selector">
@@ -231,8 +215,8 @@
     <div class="chart-card">
       <div class="chart-header">
         <div>
-          <h2 class="chart-title">Treasury Flow (Inflow vs Outflow)</h2>
-          <p class="chart-subtitle">Daily deposits vs processed withdrawals.</p>
+          <h2 class="chart-title">Deposits and Withdrawals</h2>
+          <p class="chart-subtitle">Daily deposit and withdrawal amounts. Coins are combined in this chart, so read it as activity, not money value.</p>
         </div>
       </div>
       <div class="chart-body">
@@ -275,8 +259,8 @@
     <div class="fintech-card">
       <div class="card-header-row">
         <div>
-          <h3 class="card-heading">Pending KYC Verifications</h3>
-          <p class="card-caption">Review user credentials and approve trading tier access.</p>
+          <h3 class="card-heading">Pending KYC</h3>
+          <p class="card-caption">Review identity applications.</p>
         </div>
         <a href="{% url 'admin:kyc_queue' %}" class="btn-fintech btn-fintech-secondary" style="font-size: 12px; padding: 4px 10px;">View All ({{ metrics.pending_kyc_count }})</a>
       </div>
@@ -323,7 +307,7 @@
       {% else %}
         <div class="empty-state">
           <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-          <p>All KYC applications have been reviewed and resolved.</p>
+          <p>Nothing waiting. New requests will appear here.</p>
         </div>
       {% endif %}
     </div>
@@ -332,8 +316,8 @@
     <div class="fintech-card">
       <div class="card-header-row">
         <div>
-          <h3 class="card-heading">Pending Withdrawal Approvals</h3>
-          <p class="card-caption">Dual authorization required for treasury disbursements.</p>
+          <h3 class="card-heading">Pending Withdrawals</h3>
+          <p class="card-caption">Review payout requests before money leaves.</p>
         </div>
         <a href="{% url 'admin:withdrawals_queue' %}" class="btn-fintech btn-fintech-secondary" style="font-size: 12px; padding: 4px 10px;">View All ({{ metrics.pending_wds_count }})</a>
       </div>
@@ -372,7 +356,8 @@
                         <input type="hidden" name="withdrawal_uuid" value="{{ wd.withdrawal_uuid }}">
                         <input type="hidden" name="action" value="approve">
                         <input type="hidden" name="next" value="/admin/">
-                        <button type="submit" class="btn-sm success" onclick="return confirm('Confirm disbursement of {{ wd.amount }} {{ wd.asset }} to {{ wd.address }}?')">Disburse</button>
+                        <input type="text" name="provider_txid" required placeholder="Provider TxID" aria-label="Provider transaction ID" style="padding: 10px; min-height: 44px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 12px; max-width: 150px;">
+                        <button type="submit" class="btn-sm success" onclick="return confirm('Confirm payout of {{ wd.amount }} {{ wd.asset }} to {{ wd.address }}?')">Pay out</button>
                       </form>
                       <button type="button" class="btn-sm danger" onclick="openRejectModal('withdrawal', '{{ wd.withdrawal_uuid }}', '{{ wd.amount }} {{ wd.asset }}')">Reject</button>
                     </div>
@@ -385,7 +370,7 @@
       {% else %}
         <div class="empty-state">
           <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-          <p>No pending withdrawal disbursements awaiting operator action.</p>
+          <p>Nothing waiting. New requests will appear here.</p>
         </div>
       {% endif %}
     </div>
@@ -399,10 +384,10 @@
     <div class="fintech-card">
       <div class="card-header-row">
         <div>
-          <h3 class="card-heading">Immutable Financial Ledger Stream</h3>
-          <p class="card-caption">Double-entry verified balance movements.</p>
+          <h3 class="card-heading">Recent Ledger Transactions</h3>
+          <p class="card-caption">Latest balance movements.</p>
         </div>
-        <a href="/admin/ledger/ledgertransaction/" class="btn-fintech btn-fintech-secondary" style="font-size: 12px; padding: 4px 10px;">Ledger Explorer</a>
+        <a href="/admin/ledger/ledgertransaction/" class="btn-fintech btn-fintech-secondary" style="font-size: 12px; padding: 4px 10px;">All Ledger Transactions</a>
       </div>
 
       <div class="table-wrapper">
@@ -436,7 +421,7 @@
                 </td>
               </tr>
             {% empty %}
-              <tr><td colspan="5" style="text-align:center; padding: 20px; color: var(--text-muted);">No ledger transactions recorded yet.</td></tr>
+              <tr><td colspan="5" style="text-align:center; padding: 20px; color: var(--text-muted);">Nothing recorded yet.</td></tr>
             {% endfor %}
           </tbody>
         </table>
@@ -447,8 +432,8 @@
     <div class="fintech-card">
       <div class="card-header-row">
         <div>
-          <h3 class="card-heading">Privileged Security Audit Stream</h3>
-          <p class="card-caption">All administrative mutations and staff actions.</p>
+          <h3 class="card-heading">Recent Admin Actions</h3>
+          <p class="card-caption">Latest audited admin actions.</p>
         </div>
         <a href="/admin/audit/auditlog/" class="btn-fintech btn-fintech-secondary" style="font-size: 12px; padding: 4px 10px;">All Audit Logs</a>
       </div>
@@ -476,7 +461,7 @@
                 <td>{{ log.timestamp|date:"M d, H:i:s" }}</td>
               </tr>
             {% empty %}
-              <tr><td colspan="4" style="text-align:center; padding: 20px; color: var(--text-muted);">No administrative actions logged yet.</td></tr>
+              <tr><td colspan="4" style="text-align:center; padding: 20px; color: var(--text-muted);">Nothing recorded yet.</td></tr>
             {% endfor %}
           </tbody>
         </table>
@@ -488,8 +473,8 @@
        ADMINISTRATION MODULES SUITE DIRECTORY
        ======================================================================== -->
   <div class="modules-suite-section">
-    <h2 class="section-title">Administration Modules</h2>
-    <p class="section-subtitle">Direct access to core model repositories with role-based access control.</p>
+    <h2 class="section-title">All Sections</h2>
+    <p class="section-subtitle">Every superadmin section in one place.</p>
 
     <div class="suite-grid">
       {% for app in app_list %}
@@ -520,7 +505,7 @@
 <div class="fintech-modal-overlay" id="reject-modal">
   <div class="fintech-modal-card">
     <h3 id="modal-title" style="font-size: 16px; font-weight: 700; color: var(--danger-red); margin-bottom: 8px;">Reject Application</h3>
-    <p id="modal-subtitle" style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;">Please state the operational reason for rejection. This will be logged in the immutable audit trail.</p>
+    <p id="modal-subtitle" style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;">State the reason for rejection. It is saved in the audit log.</p>
 
     <form id="modal-reject-form" method="POST" action="">
       {% csrf_token %}
@@ -531,7 +516,7 @@
 
       <div style="margin-bottom: 16px;">
         <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Rejection Reason</label>
-        <textarea name="reason" rows="3" required placeholder="e.g. Expired ID card / Suspicious withdrawal IP / Ledger mismatch..." style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; font-family: inherit;"></textarea>
+        <textarea name="reason" rows="3" required placeholder="Why is this being rejected?" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; font-family: inherit;"></textarea>
       </div>
 
       <div style="display: flex; justify-content: flex-end; gap: 10px;">
@@ -543,7 +528,7 @@
 </div>
 
 <!-- ========================================================================
-     INLINE STYLES FOR FINTECH DASHBOARD COMPONENTS
+     DASHBOARD STYLES
      ======================================================================== -->
 <style>
   .dashboard-container {
@@ -590,7 +575,8 @@
   .timeframe-pill {
     background: transparent;
     border: none;
-    padding: 5px 12px;
+    min-height: 44px;
+    padding: 10px 14px;
     font-size: 12px;
     font-weight: 600;
     border-radius: 6px;
@@ -689,9 +675,17 @@
   @media (max-width: 1200px) {
     .kpi-grid { grid-template-columns: repeat(2, 1fr); }
   }
+  @media (max-width: 900px) {
+    .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+  }
   @media (max-width: 640px) {
     .kpi-grid { grid-template-columns: 1fr; }
+    .dashboard-header-actions { width: 100%; }
+    .dashboard-header-actions .btn-fintech { flex: 1; justify-content: center; text-align: center; }
+    .timeframe-selector { width: 100%; }
+    .timeframe-pill { flex: 1; }
   }
+  .kpi-value-assets { font-size: 18px; line-height: 1.35; }
 
   .kpi-card {
     background: var(--bg-surface);
@@ -1053,6 +1047,7 @@
      ======================================================================== -->
 <script>
 document.addEventListener("DOMContentLoaded", function () {
+  if (typeof Chart === 'undefined') return;
   const chartsData = {{ charts_data_json|safe }};
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
   const gridColor = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.06)';
@@ -1109,7 +1104,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
   });
 
-  // 2. Treasury Flow (Inflow vs Outflow)
+  // 2. Deposits and Withdrawals
   const ctxFlow = document.getElementById('flowChart').getContext('2d');
   const flowChart = new Chart(ctxFlow, {
     type: 'bar',

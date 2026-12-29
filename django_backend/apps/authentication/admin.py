@@ -1,17 +1,66 @@
+from django import forms
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.models import User
 from django.utils.html import format_html
 from django.urls import reverse
-from .models import GoalignProfile, GoalignAccount
+from .models import (
+    AccountSecurity, GoalignProfile, GoalignAccount, MemberProfile,
+    VipActivation,
+)
 from django.db import transaction
 from apps.audit.export import export_as_csv_action
 from apps.audit.services import ADMIN_VIP_CHANGE, kyc_action_name, record_admin_action
 
+
+class ReadOnlyAdmin(admin.ModelAdmin):
+    """View, search, filter and export only."""
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class GoalignAccountAdminForm(forms.ModelForm):
+    # A reason is required whenever VIP level, KYC status or the
+    # admin flag changes; it is written into the audit metadata.
+    change_reason = forms.CharField(
+        required=False,
+        label='Reason for VIP, KYC or admin change',
+        help_text='Required if you change VIP level, KYC status '
+                  'or the admin flag. Saved in the audit log.',
+        widget=forms.Textarea(attrs={'rows': 2}),
+    )
+
+    class Meta:
+        model = GoalignAccount
+        fields = '__all__'
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.instance and self.instance.pk:
+            old = GoalignAccount.objects.filter(
+                id=self.instance.pk).first()
+            if old is not None and (
+                    old.vip_level != cleaned.get('vip_level')
+                    or old.kyc_status != cleaned.get('kyc_status')
+                    or old.is_admin != cleaned.get('is_admin')):
+                if not (cleaned.get('change_reason') or '').strip():
+                    self.add_error(
+                        'change_reason',
+                        'Enter a reason for this VIP, KYC or '
+                        'admin change.')
+        return cleaned
+
 class GoalignProfileInline(admin.StackedInline):
     model = GoalignProfile
     can_delete = False
-    verbose_name_plural = 'Goalign Profile'
+    verbose_name_plural = 'Goaling Profile'
 
 class CustomUserAdmin(BaseUserAdmin):
     inlines = [GoalignProfileInline]
@@ -27,18 +76,25 @@ class GoalignProfileAdmin(admin.ModelAdmin):
 
 @admin.register(GoalignAccount)
 class GoalignAccountAdmin(admin.ModelAdmin):
+    form = GoalignAccountAdminForm
     list_display = ('id_formatted', 'email_cell', 'display_name', 'vip_badge', 'role_badge', 'kyc_status_badge', 'quick_actions', 'created_at')
     list_filter = ('vip_level', 'is_admin', 'kyc_status', 'created_at')
     search_fields = ('email', 'display_name', 'legacy_uid', 'web3_eth_address')
     readonly_fields = ('legacy_uid', 'web3_eth_address', 'created_at', 'updated_at')
-    actions = [export_as_csv_action("Export Selected Accounts to CSV", filename_prefix="goalign_accounts")]
+    # Explicit fields: password_hash must never leave in an export.
+    actions = [export_as_csv_action(
+        "Export Selected Accounts to CSV",
+        fields=['id', 'email', 'display_name', 'vip_level',
+                'is_admin', 'kyc_status', 'created_at',
+                'updated_at'],
+        filename_prefix="goaling_accounts")]
 
     def id_formatted(self, obj):
         return format_html('<span style="font-family: \'JetBrains Mono\', monospace; font-weight: 700; color: #0077B6;">#{}</span>', obj.id)
     id_formatted.short_description = "ID"
 
     def email_cell(self, obj):
-        return format_html('<span style="font-weight: 600; color: #03045E;">{}</span>', obj.email)
+        return format_html('<span style="font-weight: 600; color: var(--text-main);">{}</span>', obj.email)
     email_cell.short_description = "Email"
 
     def vip_badge(self, obj):
@@ -47,7 +103,7 @@ class GoalignAccountAdmin(admin.ModelAdmin):
 
     def role_badge(self, obj):
         if obj.is_admin:
-            return format_html('<span style="background: rgba(3, 4, 94, 0.12); color: #03045E; font-weight: 800; padding: 2px 7px; border-radius: 4px; font-size: 11px;">SUPER ADMIN</span>')
+            return format_html('<span style="background: var(--badge-bg); color: var(--badge-text); font-weight: 800; padding: 2px 7px; border-radius: 4px; font-size: 11px;">ADMIN</span>')
         return format_html('<span style="background: rgba(0, 119, 182, 0.1); color: #0077B6; font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 11px;">TRADER</span>')
     role_badge.short_description = "Role"
 
@@ -74,6 +130,10 @@ class GoalignAccountAdmin(admin.ModelAdmin):
         # Audit VIP/KYC/admin-flag edits made through the change form,
         # same actions as the React admin API.
         old = None
+        reason = ''
+        if form is not None and hasattr(form, 'cleaned_data'):
+            reason = (form.cleaned_data.get('change_reason')
+                      or '').strip()
         if change:
             old = GoalignAccount.objects.filter(id=obj.id).first()
         with transaction.atomic():
@@ -86,6 +146,7 @@ class GoalignAccountAdmin(admin.ModelAdmin):
                     target_account=obj,
                     metadata={
                         'source': 'django_admin_change_form',
+                        'reason': reason,
                         'before': {'vip_level': old.vip_level},
                         'after': {'vip_level': obj.vip_level},
                     },
@@ -96,6 +157,7 @@ class GoalignAccountAdmin(admin.ModelAdmin):
                     'GoalignAccount', str(obj.id), target_account=obj,
                     metadata={
                         'source': 'django_admin_change_form',
+                        'reason': reason,
                         'before': {'kyc_status': old.kyc_status},
                         'after': {'kyc_status': obj.kyc_status},
                     },
@@ -107,7 +169,99 @@ class GoalignAccountAdmin(admin.ModelAdmin):
                     'GoalignAccount', str(obj.id), target_account=obj,
                     metadata={
                         'source': 'django_admin_change_form',
+                        'reason': reason,
                         'before': {'is_admin': old.is_admin},
                         'after': {'is_admin': obj.is_admin},
                     },
                 )
+
+
+@admin.register(MemberProfile)
+class MemberProfileAdmin(ReadOnlyAdmin):
+    # Referral and paid-VIP state only. The safe password hash and
+    # lockout internals are excluded and never rendered.
+    list_display = (
+        'account_email', 'referral_code', 'referred_by_email',
+        'vip_source', 'vip_expires_at', 'created_at',
+    )
+    list_filter = ('vip_source', 'created_at')
+    search_fields = (
+        'account__email', 'referral_code', 'referred_by__email')
+    readonly_fields = (
+        'id', 'account', 'referral_code', 'referred_by',
+        'vip_source', 'vip_expires_at', 'created_at', 'updated_at',
+    )
+    exclude = (
+        'safe_password_hash', 'safe_failed_attempts',
+        'safe_locked_until',
+    )
+    actions = [export_as_csv_action(
+        'Export Selected Member Profiles to CSV',
+        fields=['id', 'account', 'referral_code', 'referred_by',
+                'vip_source', 'vip_expires_at', 'created_at'],
+        filename_prefix='goaling_member_profiles')]
+
+    def account_email(self, obj):
+        return obj.account.email if obj.account_id else '-'
+    account_email.short_description = 'Account'
+
+    def referred_by_email(self, obj):
+        return obj.referred_by.email if obj.referred_by_id else '-'
+    referred_by_email.short_description = 'Referred by'
+
+
+@admin.register(VipActivation)
+class VipActivationAdmin(ReadOnlyAdmin):
+    list_display = (
+        'activated_at', 'account_email', 'level', 'price_usdt',
+        'validity_days', 'expires_at', 'status',
+    )
+    list_filter = ('status', 'level', 'activated_at')
+    search_fields = ('account__email', 'ledger_reference')
+    # Idempotency key is an internal retry guard, not shown.
+    readonly_fields = (
+        'id', 'account', 'level', 'price_usdt',
+        'daily_transfer_limit', 'monthly_transfer_limit',
+        'validity_days', 'status', 'ledger_reference',
+        'activated_at', 'expires_at',
+    )
+    exclude = ('idempotency_key',)
+    actions = [export_as_csv_action(
+        'Export Selected VIP Activations to CSV',
+        fields=['id', 'account', 'level', 'price_usdt',
+                'validity_days', 'status', 'activated_at',
+                'expires_at'],
+        filename_prefix='goaling_vip_activations')]
+
+    def account_email(self, obj):
+        return obj.account.email if obj.account_id else '-'
+    account_email.short_description = 'Account'
+
+
+@admin.register(AccountSecurity)
+class AccountSecurityAdmin(ReadOnlyAdmin):
+    # Verification flags only. OTP hashes, TOTP secrets, attempt
+    # counters and lockout state are excluded and never rendered.
+    list_display = (
+        'account_email', 'email_verified', 'email_verified_at',
+        'totp_enabled', 'totp_enabled_at', 'updated_at',
+    )
+    list_filter = ('email_verified', 'totp_enabled')
+    search_fields = ('account__email',)
+    readonly_fields = (
+        'id', 'account', 'email_verified', 'email_verified_at',
+        'totp_enabled', 'totp_enabled_at', 'updated_at',
+    )
+    exclude = (
+        'email_verify_otp_hash', 'email_verify_otp_expires_at',
+        'email_verify_otp_attempts', 'email_verify_otp_last_sent_at',
+        'password_reset_otp_hash', 'password_reset_otp_expires_at',
+        'password_reset_otp_attempts',
+        'password_reset_otp_last_sent_at',
+        'totp_secret', 'totp_pending_secret',
+        'totp_failed_attempts', 'totp_locked_until',
+    )
+
+    def account_email(self, obj):
+        return obj.account.email if obj.account_id else '-'
+    account_email.short_description = 'Account'

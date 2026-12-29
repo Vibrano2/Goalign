@@ -3,7 +3,7 @@
 
 {% block breadcrumbs %}
   <span class="crumb-sep">/</span>
-  <span class="crumb-current">Withdrawal Approvals Queue</span>
+  <span class="crumb-current">Withdrawals Queue</span>
 {% endblock %}
 
 {% block content %}
@@ -12,8 +12,8 @@
   <!-- Queue Header -->
   <div class="queue-header-row">
     <div>
-      <h1 class="queue-title">Treasury Withdrawal Review Queue</h1>
-      <p class="queue-subtitle">Authorize hot-wallet payouts or return funds to user balances via atomic ledger refund.</p>
+      <h1 class="queue-title">Withdrawals Queue</h1>
+      <p class="queue-subtitle">Review payout requests. Rejecting refunds the user balance.</p>
     </div>
 
     <!-- Filter Pills -->
@@ -28,7 +28,7 @@
         Rejected ({{ rejected_count }})
       </a>
       <a href="?status=all" class="filter-pill {% if status_filter == 'all' %}active{% endif %}">
-        All Payouts
+        All
       </a>
     </div>
   </div>
@@ -100,7 +100,7 @@
                       <input type="hidden" name="action" value="approve">
                       <input type="hidden" name="next" value="{{ request.get_full_path }}">
                       <input type="text" name="provider_txid" required placeholder="Provider TxID (required)" aria-label="Provider transaction ID" style="padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); font-size: 12px;">
-                      <button type="submit" class="btn-sm success" onclick="return confirm('Authorize disbursement of {{ wd.amount }} {{ wd.asset }} to {{ wd.address }}?')">Disburse</button>
+                      <button type="submit" class="btn-sm success" onclick="return confirm('Authorize disbursement of {{ wd.amount }} {{ wd.asset }} to {{ wd.address }}?')">Pay out</button>
                     </form>
                     <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ wd.withdrawal_uuid }}', '{{ wd.amount }} {{ wd.asset }} ({{ wd.user.email }})')">Reject & Refund</button>
                   </div>
@@ -114,7 +114,7 @@
               <td colspan="9" style="text-align: center; padding: 36px; color: var(--text-muted);">
                 <div class="empty-state">
                   <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                  <p>No withdrawal requests found matching this filter.</p>
+                  <p>Nothing waiting. New requests will appear here.</p>
                 </div>
               </td>
             </tr>
@@ -129,8 +129,8 @@
 <!-- Rejection Modal -->
 <div class="fintech-modal-overlay" id="reject-modal">
   <div class="fintech-modal-card">
-    <h3 style="font-size: 16px; font-weight: 700; color: var(--danger-red); margin-bottom: 8px;">Reject Withdrawal Disbursement</h3>
-    <p id="modal-payout-label" style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;">This action will immediately unlock and refund the funds to the user's spot balance via an immutable double-entry ledger refund.</p>
+    <h3 style="font-size: 16px; font-weight: 700; color: var(--danger-red); margin-bottom: 8px;">Reject Withdrawal</h3>
+    <p id="modal-payout-label" style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;">This refunds the funds to the user's spot balance and is audit logged.</p>
 
     <form method="POST" action="{% url 'admin:api_withdrawal_action' %}">
       {% csrf_token %}
@@ -139,13 +139,13 @@
       <input type="hidden" name="next" value="{{ request.get_full_path }}">
 
       <div style="margin-bottom: 16px;">
-        <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Operational Rejection Reason</label>
-        <textarea name="reason" rows="3" required placeholder="e.g. Unverified destination address / Suspicious activity flag / Incorrect network..." style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; font-family: inherit;"></textarea>
+        <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Rejection reason</label>
+        <textarea name="reason" rows="3" required placeholder="Why is this withdrawal being rejected?" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; font-family: inherit;"></textarea>
       </div>
 
       <div style="display: flex; justify-content: flex-end; gap: 10px;">
         <button type="button" class="btn-fintech btn-fintech-secondary" onclick="closeRejectModal()">Cancel</button>
-        <button type="submit" class="btn-fintech btn-fintech-danger">Confirm Rejection & Refund</button>
+        <button type="submit" class="btn-fintech btn-fintech-danger">Confirm Rejection and Refund</button>
       </div>
     </form>
   </div>
@@ -184,7 +184,7 @@
     gap: 2px;
   }
   .filter-pill {
-    padding: 6px 14px;
+    padding: 10px 14px; min-height: 44px; display: inline-flex; align-items: center;
     font-size: 12px;
     font-weight: 600;
     border-radius: 6px;

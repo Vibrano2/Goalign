@@ -9,13 +9,35 @@ from apps.audit.export import export_as_csv_action
 from apps.audit.services import KYC_APPLICATION_VIEWED, record_admin_action
 
 
+class ReadOnlyAdmin(admin.ModelAdmin):
+    """Trading and KYC records are view-only in superadmin.
+
+    Amounts, prices, statuses and KYC documents must not be
+    edited or deleted from a generic change form. State changes
+    belong to the audited queues and services. Viewing a KYC
+    application still audit-logs the document view.
+    """
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        return [f.name for f in self.model._meta.fields]
+
+
 @admin.register(Order)
-class OrderAdmin(admin.ModelAdmin):
+class OrderAdmin(ReadOnlyAdmin):
     list_display = ('id', 'user', 'symbol', 'side_badge', 'type_badge', 'formatted_price', 'formatted_amount', 'status_badge', 'created_at')
     list_filter = ('status', 'side', 'type', 'symbol', 'created_at')
     search_fields = ('user__email', 'symbol', 'client_order_id')
     readonly_fields = ('created_at', 'updated_at')
-    actions = [export_as_csv_action("Export Selected Orders to CSV", filename_prefix="goalign_orders")]
+    actions = [export_as_csv_action("Export Selected Orders to CSV", filename_prefix="goaling_orders")]
 
     def side_badge(self, obj):
         if obj.side.lower() == 'buy':
@@ -24,7 +46,7 @@ class OrderAdmin(admin.ModelAdmin):
     side_badge.short_description = "Side"
 
     def type_badge(self, obj):
-        return format_html('<span style="background: rgba(100, 116, 139, 0.12); color: #475569; font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 11px; text-transform: uppercase;">{}</span>', obj.type)
+        return format_html('<span style="background: rgba(100, 116, 139, 0.12); color: var(--text-muted); font-weight: 600; padding: 2px 6px; border-radius: 4px; font-size: 11px; text-transform: uppercase;">{}</span>', obj.type)
     type_badge.short_description = "Type"
 
     def status_badge(self, obj):
@@ -48,12 +70,12 @@ class OrderAdmin(admin.ModelAdmin):
 
 
 @admin.register(Trade)
-class TradeAdmin(admin.ModelAdmin):
+class TradeAdmin(ReadOnlyAdmin):
     list_display = ('id', 'order_link', 'user', 'symbol', 'side_badge', 'formatted_price', 'formatted_amount', 'formatted_fee', 'created_at')
     list_filter = ('side', 'symbol', 'created_at')
     search_fields = ('user__email', 'symbol')
     readonly_fields = ('created_at',)
-    actions = [export_as_csv_action("Export Selected Trades to CSV", filename_prefix="goalign_trades")]
+    actions = [export_as_csv_action("Export Selected Trades to CSV", filename_prefix="goaling_trades")]
 
     def side_badge(self, obj):
         if obj.side.lower() == 'buy':
@@ -77,17 +99,17 @@ class TradeAdmin(admin.ModelAdmin):
     formatted_amount.short_description = "Amount"
 
     def formatted_fee(self, obj):
-        return format_html('<span style="font-family: \'JetBrains Mono\', monospace; font-size: 12px; color: #64748B;">{:.8f}</span>', obj.fee)
+        return format_html('<span style="font-family: \'JetBrains Mono\', monospace; font-size: 12px; color: var(--text-muted);">{:.8f}</span>', obj.fee)
     formatted_fee.short_description = "Fee"
 
 
 @admin.register(Position)
-class PositionAdmin(admin.ModelAdmin):
+class PositionAdmin(ReadOnlyAdmin):
     list_display = ('id', 'user', 'symbol', 'side_badge', 'leverage_badge', 'formatted_margin', 'formatted_entry_price', 'formatted_liquidation_price', 'status_badge', 'created_at')
     list_filter = ('status', 'side', 'symbol', 'leverage')
     search_fields = ('user__email', 'symbol')
     readonly_fields = ('created_at', 'updated_at')
-    actions = [export_as_csv_action("Export Selected Positions to CSV", filename_prefix="goalign_positions")]
+    actions = [export_as_csv_action("Export Selected Positions to CSV", filename_prefix="goaling_positions")]
 
     def side_badge(self, obj):
         if obj.side.lower() == 'long':
@@ -122,7 +144,7 @@ class PositionAdmin(admin.ModelAdmin):
 
 
 @admin.register(OptionPosition)
-class OptionPositionAdmin(admin.ModelAdmin):
+class OptionPositionAdmin(ReadOnlyAdmin):
     list_display = ('id', 'user', 'symbol', 'type_badge', 'side_badge', 'strike_price', 'premium_paid', 'expiry_date', 'status_badge')
     list_filter = ('status', 'type', 'side', 'symbol')
     search_fields = ('user__email', 'symbol')
@@ -145,7 +167,7 @@ class OptionPositionAdmin(admin.ModelAdmin):
 
 
 @admin.register(P2PAd)
-class P2PAdAdmin(admin.ModelAdmin):
+class P2PAdAdmin(ReadOnlyAdmin):
     list_display = ('id', 'user', 'type_badge', 'asset_badge', 'fiat', 'price', 'available_amount', 'status_badge')
     list_filter = ('status', 'type', 'asset', 'fiat')
     search_fields = ('user__email', 'asset', 'fiat')
@@ -167,19 +189,19 @@ class P2PAdAdmin(admin.ModelAdmin):
 
 
 @admin.register(P2POrder)
-class P2POrderAdmin(admin.ModelAdmin):
+class P2POrderAdmin(ReadOnlyAdmin):
     list_display = ('id', 'buyer', 'seller', 'crypto_formatted', 'fiat_formatted', 'price', 'payment_method', 'status_badge', 'dispute_action', 'created_at')
     list_filter = ('status', 'asset', 'fiat', 'payment_method')
     search_fields = ('buyer__email', 'seller__email', 'asset')
     readonly_fields = ('created_at', 'updated_at')
-    actions = [export_as_csv_action("Export Selected P2P Orders to CSV", filename_prefix="goalign_p2p_orders")]
+    actions = [export_as_csv_action("Export Selected P2P Orders to CSV", filename_prefix="goaling_p2p_orders")]
 
     def crypto_formatted(self, obj):
         return format_html('<span style="font-family: \'JetBrains Mono\', monospace; font-weight: 700; font-size: 12px;">{:.4f}</span> <span style="background: rgba(0, 119, 182, 0.12); color: #0077B6; font-weight: 700; padding: 1px 5px; border-radius: 4px; font-size: 10px;">{}</span>', obj.crypto_amount, obj.asset)
     crypto_formatted.short_description = "Escrow Crypto"
 
     def fiat_formatted(self, obj):
-        return format_html('<span style="font-weight: 700; font-size: 12px;">{:.2f}</span> <span style="color: #64748B; font-size: 10px;">{}</span>', obj.fiat_amount, obj.fiat)
+        return format_html('<span style="font-weight: 700; font-size: 12px;">{:.2f}</span> <span style="color: var(--text-muted); font-size: 10px;">{}</span>', obj.fiat_amount, obj.fiat)
     fiat_formatted.short_description = "Fiat Value"
 
     def status_badge(self, obj):
@@ -204,7 +226,7 @@ class P2POrderAdmin(admin.ModelAdmin):
 
 
 @admin.register(CopyAllocation)
-class CopyAllocationAdmin(admin.ModelAdmin):
+class CopyAllocationAdmin(ReadOnlyAdmin):
     list_display = ('id', 'user', 'master_name', 'allocated_amount', 'current_value', 'status_badge', 'created_at')
     list_filter = ('status', 'master_name')
     search_fields = ('user__email', 'master_name')
@@ -217,7 +239,7 @@ class CopyAllocationAdmin(admin.ModelAdmin):
 
 
 @admin.register(Stake)
-class StakeAdmin(admin.ModelAdmin):
+class StakeAdmin(ReadOnlyAdmin):
     list_display = ('id', 'user', 'asset_badge', 'amount_formatted', 'apy_badge', 'status_badge', 'created_at', 'redeemed_at')
     list_filter = ('status', 'asset')
     search_fields = ('user__email', 'asset')
@@ -242,7 +264,7 @@ class StakeAdmin(admin.ModelAdmin):
 
 
 @admin.register(KYCApplication)
-class KYCApplicationAdmin(admin.ModelAdmin):
+class KYCApplicationAdmin(ReadOnlyAdmin):
     list_display = ('id', 'user', 'full_name', 'id_type', 'date_of_birth', 'review_queue_link', 'created_at')
     list_filter = ('id_type', 'created_at')
     search_fields = ('full_name', 'user__email', 'address')

@@ -14,7 +14,14 @@ from django.db.models import Sum, Count, F, Q
 from django.db import transaction
 from django.views.decorators.http import require_POST
 
-from apps.authentication.models import GoalignAccount, GoalignProfile
+from apps.authentication.models import (
+    AccountSecurity, GoalignAccount, GoalignProfile, VipActivation,
+)
+from apps.authentication.verification import check_totp, get_security
+from apps.payments.manual_deposits import (
+    approve_manual_deposit, reject_manual_deposit,
+)
+from apps.payments.models import ManualDeposit
 from apps.trading.models import Order, Trade, Position, KYCApplication, P2PAd, P2POrder
 from apps.wallets.models import WithdrawalRequest, Balance
 from apps.ledger.models import LedgerTransaction, LedgerEntry
@@ -29,15 +36,15 @@ from apps.ledger.services import (
 from apps.wallets.services import complete_withdrawal, reject_withdrawal
 
 
-class GoalignSuperAdminSite(admin.AdminSite):
-    site_header = "Goalign Super Admin"
-    site_title = "Goalign Admin Portal"
-    index_title = "Super Admin Control Center & Financial Dashboard"
+class GoalingSuperAdminSite(admin.AdminSite):
+    site_header = "Goaling Super Admin"
+    site_title = "Goaling Super Admin"
+    index_title = "Super Admin Dashboard"
     index_template = "admin/index.html"
 
 
-    def _is_goalign_admin(self, request):
-        """Sensitive back-office actions require an explicit Goalign
+    def _is_goaling_admin(self, request):
+        """Sensitive back-office actions require an explicit Goaling
         admin grant (ADMIN/SUPERADMIN group or account is_admin), not
         merely Django staff access."""
         user = request.user
@@ -58,12 +65,12 @@ class GoalignSuperAdminSite(admin.AdminSite):
             ).exists()
         return False
 
-    def _forbid_non_goalign_admin(self, request):
+    def _forbid_non_goaling_admin(self, request):
         # Staff (is_staff) alone must not see KYC/withdrawal/P2P/
         # compliance/analytics data (audit M7); same grant as the
         # action APIs: ADMIN/SUPERADMIN group or account is_admin.
-        if not self._is_goalign_admin(request):
-            return HttpResponseForbidden('Goalign admin access required.')
+        if not self._is_goaling_admin(request):
+            return HttpResponseForbidden('Goaling admin access required.')
         return None
 
     def get_urls(self):
@@ -71,12 +78,14 @@ class GoalignSuperAdminSite(admin.AdminSite):
         custom_urls = [
             path('kyc-queue/', self.admin_view(self.kyc_queue_view), name='kyc_queue'),
             path('withdrawals-queue/', self.admin_view(self.withdrawals_queue_view), name='withdrawals_queue'),
+            path('deposits-queue/', self.admin_view(self.deposits_queue_view), name='deposits_queue'),
             path('p2p-disputes/', self.admin_view(self.p2p_disputes_view), name='p2p_disputes'),
             path('compliance-reports/', self.admin_view(self.compliance_reports_view), name='compliance_reports'),
             path('compliance-reports/download/<str:report_type>/', self.admin_view(self.compliance_download_view), name='compliance_download'),
             path('investigate/<str:reference_id>/', self.admin_view(self.audit_investigate_view), name='audit_investigate'),
             path('api/kyc-action/', self.admin_view(self.kyc_action_api), name='api_kyc_action'),
             path('api/withdrawal-action/', self.admin_view(self.withdrawal_action_api), name='api_withdrawal_action'),
+            path('api/deposit-action/', self.admin_view(self.deposit_action_api), name='api_deposit_action'),
             path('api/p2p-dispute-action/', self.admin_view(self.p2p_dispute_action_api), name='api_p2p_dispute_action'),
             path('api/user-status-action/', self.admin_view(self.user_status_action_api), name='api_user_status_action'),
             path('api/heartbeat/', self.admin_view(self.heartbeat_api), name='api_heartbeat'),
@@ -109,19 +118,47 @@ class GoalignSuperAdminSite(admin.AdminSite):
             'Trade': 'TRADING & MARKETS',
             'Balance': 'WALLETS',
             'WithdrawalRequest': 'WALLETS',
+            'ManualDeposit': 'WALLETS',
+            'DepositAddressConfig': 'WALLETS',
+            'UserDepositAddress': 'WALLETS',
+            'DepositAddressPool': 'WALLETS',
+            'MemberProfile': 'AUTHENTICATION',
+            'VipActivation': 'AUTHENTICATION',
+            'AccountSecurity': 'AUTHENTICATION',
         }
 
         grouped = {
-            'AUDIT': {'name': 'Audit & Compliance', 'app_label': 'audit', 'app_url': '', 'has_module_perms': True, 'models': [], 'icon': 'shield-alert'},
-            'AUTHENTICATION': {'name': 'Authentication & Access', 'app_label': 'authentication', 'app_url': '', 'has_module_perms': True, 'models': [], 'icon': 'users'},
-            'LEDGER': {'name': 'Ledger & Reconciliation', 'app_label': 'ledger', 'app_url': '', 'has_module_perms': True, 'models': [], 'icon': 'book-open'},
-            'TRADING & MARKETS': {'name': 'Trading & Markets', 'app_label': 'trading', 'app_url': '', 'has_module_perms': True, 'models': [], 'icon': 'trending-up'},
-            'WALLETS': {'name': 'Wallets & Treasury', 'app_label': 'wallets', 'app_url': '', 'has_module_perms': True, 'models': [], 'icon': 'wallet'},
+            'AUDIT': {'name': 'Audit and Compliance', 'app_label': 'audit', 'app_url': '', 'has_module_perms': True, 'models': [], 'icon': 'shield-alert'},
+            'AUTHENTICATION': {'name': 'Accounts and Access', 'app_label': 'authentication', 'app_url': '', 'has_module_perms': True, 'models': [], 'icon': 'users'},
+            'LEDGER': {'name': 'Ledger', 'app_label': 'ledger', 'app_url': '', 'has_module_perms': True, 'models': [], 'icon': 'book-open'},
+            'TRADING & MARKETS': {'name': 'Trading and Markets', 'app_label': 'trading', 'app_url': '', 'has_module_perms': True, 'models': [], 'icon': 'trending-up'},
+            'WALLETS': {'name': 'Wallets and Money', 'app_label': 'wallets', 'app_url': '', 'has_module_perms': True, 'models': [], 'icon': 'wallet'},
         }
 
+        display_names = {
+            'GoalignAccount': 'Goaling Accounts',
+            'GoalignProfile': 'Goaling Profiles',
+            'AccountSecurity': 'Account Security',
+            'MemberProfile': 'Member Profiles',
+            'VipActivation': 'VIP Activations',
+            'KYCApplication': 'KYC Applications',
+            'P2PAd': 'P2P Ads',
+            'P2POrder': 'P2P Orders',
+            'ManualDeposit': 'Deposits',
+            'DepositAddressConfig': 'Deposit Addresses',
+            'UserDepositAddress': 'User Deposit Addresses',
+            'DepositAddressPool': 'Address Pool',
+            'WithdrawalRequest': 'Withdrawal Requests',
+            'AuditLog': 'Audit Logs',
+            'LedgerEntry': 'Ledger Entries',
+            'LedgerTransaction': 'Ledger Transactions',
+            'IdempotencyKey': 'Idempotency Keys',
+        }
         for app in app_list:
             for model in app.get('models', []):
                 obj_name = model.get('object_name')
+                if obj_name in display_names:
+                    model['name'] = display_names[obj_name]
                 target_cat = category_mapping.get(obj_name, 'TRADING & MARKETS')
                 if target_cat in grouped:
                     # Avoid duplicates
@@ -151,9 +188,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
         users_30d = GoalignAccount.objects.filter(created_at__gte=days_30).count()
 
         # 2. Active Traders (Users who placed an order or opened a position in last 30d)
+        # Real count only. No fallback: zero traders shows as 0.
         active_traders = Order.objects.filter(created_at__gte=days_30).values('user_id').distinct().count()
-        if active_traders == 0 and total_users > 0:
-            active_traders = GoalignAccount.objects.filter(is_admin=False).count()
 
         # 3. Total Trading Volume
         vol_agg = Trade.objects.aggregate(v=Sum(F('amount') * F('price')))['v']
@@ -162,26 +198,49 @@ class GoalignSuperAdminSite(admin.AdminSite):
         vol_24h_agg = Trade.objects.filter(created_at__gte=days_1).aggregate(v=Sum(F('amount') * F('price')))['v']
         vol_24h = Decimal(str(vol_24h_agg)) if vol_24h_agg is not None else Decimal('0.00')
 
-        # 4. Deposits vs Withdrawals
-        dep_agg = LedgerEntry.objects.filter(account_type='system_deposits', direction='debit').aggregate(s=Sum('amount'))['s']
-        total_deposits = Decimal(str(dep_agg)) if dep_agg is not None else Decimal('0.00')
+        # 4. Deposits vs Withdrawals, split by asset. Amounts in
+        # different coins are never summed into one dollar figure.
+        def _by_asset(qs, amount_field):
+            rows = (qs.values('asset')
+                    .annotate(total=Sum(amount_field))
+                    .order_by('asset'))
+            return [
+                {'asset': row['asset'],
+                 'amount': f"{(row['total'] or Decimal('0')):,.2f}"}
+                for row in rows
+            ]
 
-        wd_agg = WithdrawalRequest.objects.filter(status='completed').aggregate(s=Sum('amount'))['s']
-        total_withdrawals = Decimal(str(wd_agg)) if wd_agg is not None else Decimal('0.00')
+        deposits_by_asset = _by_asset(
+            ManualDeposit.objects.filter(
+                status='approved', credited=True),
+            'verified_amount')
+        withdrawals_by_asset = _by_asset(
+            WithdrawalRequest.objects.filter(status='completed'),
+            'amount')
+        pending_deposits_qs = ManualDeposit.objects.filter(
+            status='pending')
+        pending_deposits_count = pending_deposits_qs.count()
+        pending_deposits_by_asset = _by_asset(
+            pending_deposits_qs, 'amount')
 
         # 5. Pending Withdrawal Requests
         pending_wds_qs = WithdrawalRequest.objects.filter(status='pending')
         pending_wds_count = pending_wds_qs.count()
-        pending_wds_sum = pending_wds_qs.aggregate(s=Sum('amount'))['s']
-        pending_wds_amount = Decimal(str(pending_wds_sum)) if pending_wds_sum is not None else Decimal('0.00')
+        pending_wds_by_asset = _by_asset(pending_wds_qs, 'amount')
 
         # 6. Pending KYC Applications
         pending_kyc_count = GoalignAccount.objects.filter(kyc_status='pending').count()
         total_kyc_submissions = KYCApplication.objects.count()
 
-        # 7. Platform Revenue (Trading fees + protocol cuts)
+        # 7. Platform Revenue: trade fees plus paid VIP packages.
+        # Every activation was debited in full, including ones
+        # later superseded or expired, so all of them count.
         rev_agg = Trade.objects.aggregate(fees=Sum('fee'))['fees']
-        platform_revenue = Decimal(str(rev_agg)) if rev_agg is not None else Decimal('0.00')
+        trade_fees = Decimal(str(rev_agg)) if rev_agg is not None else Decimal('0.00')
+        vip_agg = VipActivation.objects.aggregate(
+            total=Sum('price_usdt'))['total']
+        vip_revenue = Decimal(str(vip_agg)) if vip_agg is not None else Decimal('0.00')
+        platform_revenue = trade_fees + vip_revenue
 
         # 8. Open Orders and Active Positions
         open_orders = Order.objects.filter(status='open').count()
@@ -196,14 +255,18 @@ class GoalignSuperAdminSite(admin.AdminSite):
             'active_traders': active_traders,
             'total_volume': f"{total_volume:,.2f}",
             'vol_24h': f"{vol_24h:,.2f}",
-            'total_deposits': f"{total_deposits:,.2f}",
-            'total_withdrawals': f"{total_withdrawals:,.2f}",
+            'deposits_by_asset': deposits_by_asset,
+            'withdrawals_by_asset': withdrawals_by_asset,
+            'pending_deposits_count': pending_deposits_count,
+            'pending_deposits_by_asset': pending_deposits_by_asset,
             'pending_wds_count': pending_wds_count,
-            'pending_wds_amount': f"{pending_wds_amount:,.2f}",
+            'pending_wds_by_asset': pending_wds_by_asset,
             'pending_kyc_count': pending_kyc_count,
             'total_kyc_submissions': total_kyc_submissions,
             'disputed_p2p_count': disputed_p2p_count,
-            'platform_revenue': f"{platform_revenue:,.4f}",
+            'platform_revenue': f"{platform_revenue:,.2f}",
+            'trade_fees': f"{trade_fees:,.2f}",
+            'vip_revenue': f"{vip_revenue:,.2f}",
             'open_orders': open_orders,
             'active_positions': active_positions,
             'total_risk_exposure': open_orders + active_positions,
@@ -271,7 +334,11 @@ class GoalignSuperAdminSite(admin.AdminSite):
             r = Trade.objects.filter(created_at__gte=b_start, created_at__lt=b_end).aggregate(
                 fee=Sum('fee')
             )['fee'] or Decimal('0.00')
-            revenue_data.append(float(r))
+            vip_r = VipActivation.objects.filter(
+                activated_at__gte=b_start,
+                activated_at__lt=b_end).aggregate(
+                total=Sum('price_usdt'))['total'] or Decimal('0.00')
+            revenue_data.append(float(r + vip_r))
 
             # Daily / Bucket Deposits
             d = LedgerEntry.objects.filter(
@@ -289,7 +356,7 @@ class GoalignSuperAdminSite(admin.AdminSite):
 
             # Cumulative Users
             u_count = sum(1 for a in all_accounts if a['created_at'] and a['created_at'] <= b_end)
-            user_growth_data.append(u_count if u_count > 0 else len(all_accounts))
+            user_growth_data.append(u_count)
 
         # KYC distribution
         kyc_verified = GoalignAccount.objects.filter(kyc_status='verified').count()
@@ -331,32 +398,47 @@ class GoalignSuperAdminSite(admin.AdminSite):
             status='pending'
         ).order_by('-created_at')[:8]
 
+        extra_context['pending_deposits_list'] = ManualDeposit.objects.select_related('account').filter(
+            status='pending'
+        ).order_by('-created_at')[:8]
+
         # 4. Recent Audit & Activity Stream
         extra_context['recent_audit_logs'] = AuditLog.objects.select_related('actor').order_by('-timestamp')[:8]
         extra_context['recent_ledger_txs'] = LedgerTransaction.objects.order_by('-created_at')[:8]
 
         # 5. Pending Notifications Summary
+        def _asset_summary(rows):
+            return ', '.join(
+                f"{row['amount']} {row['asset']}" for row in rows)
+
         pending_alerts = []
-        if metrics.get('disputed_p2p_count', 0) > 0:
+        if metrics.get('pending_deposits_count', 0) > 0:
             pending_alerts.append({
-                'level': 'danger',
-                'title': f"{metrics['disputed_p2p_count']} P2P Escrow Dispute{'s' if metrics['disputed_p2p_count'] > 1 else ''}",
-                'desc': "Peer-to-peer orders flagged for administrative arbitration.",
-                'link': '/admin/p2p-disputes/?status=disputed'
+                'level': 'warning',
+                'title': f"{metrics['pending_deposits_count']} Pending Deposit{'s' if metrics['pending_deposits_count'] > 1 else ''}",
+                'desc': f"Claimed {_asset_summary(metrics['pending_deposits_by_asset'])} awaiting validation.",
+                'link': '/admin/deposits-queue/'
             })
         if metrics['pending_wds_count'] > 0:
             pending_alerts.append({
                 'level': 'warning',
                 'title': f"{metrics['pending_wds_count']} Pending Withdrawal{'s' if metrics['pending_wds_count'] > 1 else ''}",
-                'desc': f"Total {metrics['pending_wds_amount']} USDT requires review.",
+                'desc': f"Total {_asset_summary(metrics['pending_wds_by_asset'])} requires review.",
                 'link': '/admin/withdrawals-queue/'
             })
         if metrics['pending_kyc_count'] > 0:
             pending_alerts.append({
                 'level': 'info',
                 'title': f"{metrics['pending_kyc_count']} Pending KYC Application{'s' if metrics['pending_kyc_count'] > 1 else ''}",
-                'desc': "Identity documents awaiting operator verification.",
+                'desc': "Identity documents awaiting review.",
                 'link': '/admin/kyc-queue/'
+            })
+        if metrics.get('disputed_p2p_count', 0) > 0:
+            pending_alerts.append({
+                'level': 'danger',
+                'title': f"{metrics['disputed_p2p_count']} P2P Dispute{'s' if metrics['disputed_p2p_count'] > 1 else ''}",
+                'desc': "Peer-to-peer orders flagged for review.",
+                'link': '/admin/p2p-disputes/?status=disputed'
             })
         extra_context['operational_alerts'] = pending_alerts
 
@@ -366,7 +448,7 @@ class GoalignSuperAdminSite(admin.AdminSite):
     # Custom Queue Views
     # --------------------------------------------------------------------------
     def kyc_queue_view(self, request):
-        denied = self._forbid_non_goalign_admin(request)
+        denied = self._forbid_non_goaling_admin(request)
         if denied:
             return denied
         applications = KYCApplication.objects.select_related('user').order_by('-created_at')
@@ -386,7 +468,7 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return render(request, 'admin/kyc_queue.html', context)
 
     def withdrawals_queue_view(self, request):
-        denied = self._forbid_non_goalign_admin(request)
+        denied = self._forbid_non_goaling_admin(request)
         if denied:
             return denied
         status_filter = request.GET.get('status', 'pending')
@@ -396,7 +478,7 @@ class GoalignSuperAdminSite(admin.AdminSite):
 
         context = {
             **self.each_context(request),
-            'title': 'Withdrawal Approvals Queue',
+            'title': 'Withdrawals Queue',
             'withdrawals': withdrawals,
             'status_filter': status_filter,
             'pending_count': WithdrawalRequest.objects.filter(status='pending').count(),
@@ -405,8 +487,125 @@ class GoalignSuperAdminSite(admin.AdminSite):
         }
         return render(request, 'admin/withdrawals_queue.html', context)
 
+
+    def deposits_queue_view(self, request):
+        denied = self._forbid_non_goaling_admin(request)
+        if denied:
+            return denied
+        status_filter = request.GET.get('status', 'pending')
+        deposits = ManualDeposit.objects.select_related(
+            'account').order_by('-created_at')
+        if status_filter != 'all':
+            deposits = deposits.filter(status=status_filter)
+        context = {
+            **self.each_context(request),
+            'title': 'Deposits Queue',
+            'deposits': deposits[:200],
+            'status_filter': status_filter,
+            'pending_count': ManualDeposit.objects.filter(
+                status='pending').count(),
+            'approved_count': ManualDeposit.objects.filter(
+                status='approved').count(),
+            'rejected_count': ManualDeposit.objects.filter(
+                status='rejected').count(),
+        }
+        return render(request, 'admin/deposits_queue.html', context)
+
+    def _admin_account_for(self, request):
+        """Goaling account behind the superadmin session, if any.
+
+        The gadwaytech superadmin has no profile link; it resolves
+        through its email to the admin account so self-approval
+        checks compare the right account id.
+        """
+        profile = (
+            GoalignProfile.objects.select_related('account')
+            .filter(user=request.user).first())
+        if profile and profile.account_id:
+            return profile.account
+        if request.user.email:
+            return GoalignAccount.objects.filter(
+                email__iexact=request.user.email).first()
+        return None
+
+    def deposit_action_api(self, request):
+        if not self._is_goaling_admin(request):
+            return HttpResponseForbidden(
+                'Goaling admin access required.')
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        action = request.POST.get('action')
+        deposit_id = request.POST.get('deposit_id')
+        note = request.POST.get('reason', '')
+        next_url = request.POST.get('next', '/admin/deposits-queue/')
+        admin_account = self._admin_account_for(request)
+
+        # Same step-up as the React admin API: approving credits
+        # real balance, so a TOTP code is required when the admin
+        # account has 2FA enabled.
+        if action == 'approve' and admin_account is not None:
+            sec = get_security(admin_account)
+            if sec and sec.totp_enabled:
+                code = (request.POST.get('totp_code') or '').strip()
+                if not code:
+                    messages.error(
+                        request,
+                        'Enter the 6-digit code from your '
+                        'authenticator app to approve a deposit.')
+                    return redirect(next_url)
+                with transaction.atomic():
+                    locked = (AccountSecurity.objects
+                              .select_for_update()
+                              .get(account=admin_account))
+                    ok = check_totp(locked, code)
+                if not ok:
+                    messages.error(
+                        request, 'Invalid authenticator code.')
+                    return redirect(next_url)
+
+        # Exact same audited services as the React admin API:
+        # self-approval blocked, supplied txid verified on-chain
+        # at 3 confirmations, no-txid temporary model unchanged.
+        if action == 'approve':
+            dep, err, _status = approve_manual_deposit(
+                deposit_id, admin_account, note=note,
+                request=request,
+                verified_amount=request.POST.get('verified_amount'),
+                tx_reference=request.POST.get('tx_reference'))
+            if err:
+                messages.error(request, err)
+            elif dep.credited:
+                messages.success(
+                    request,
+                    f"Deposit approved and credited: "
+                    f"{dep.verified_amount} {dep.asset} to "
+                    f"{dep.account.email}.")
+            else:
+                messages.success(
+                    request,
+                    'Transaction verified. It will credit '
+                    'automatically at 3 confirmations.')
+        elif action == 'reject':
+            if not note.strip():
+                messages.error(
+                    request, 'Enter a reason to reject a deposit.')
+                return redirect(next_url)
+            dep, err, _status = reject_manual_deposit(
+                deposit_id, admin_account, note=note,
+                request=request)
+            if err:
+                messages.error(request, err)
+            else:
+                messages.warning(
+                    request,
+                    f"Deposit rejected: {dep.amount} {dep.asset} "
+                    f"from {dep.account.email}.")
+        else:
+            messages.error(request, 'Invalid action.')
+        return redirect(next_url)
+
     def p2p_disputes_view(self, request):
-        denied = self._forbid_non_goalign_admin(request)
+        denied = self._forbid_non_goaling_admin(request)
         if denied:
             return denied
         status_filter = request.GET.get('status', 'disputed' if P2POrder.objects.filter(status='disputed').exists() else 'all')
@@ -416,7 +615,7 @@ class GoalignSuperAdminSite(admin.AdminSite):
 
         context = {
             **self.each_context(request),
-            'title': 'P2P Dispute Management Console',
+            'title': 'P2P Disputes',
             'orders': orders,
             'status_filter': status_filter,
             'disputed_count': P2POrder.objects.filter(status='disputed').count(),
@@ -429,7 +628,7 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return render(request, 'admin/p2p_disputes.html', context)
 
     def compliance_reports_view(self, request):
-        denied = self._forbid_non_goalign_admin(request)
+        denied = self._forbid_non_goaling_admin(request)
         if denied:
             return denied
         now = timezone.now()
@@ -437,7 +636,7 @@ class GoalignSuperAdminSite(admin.AdminSite):
 
         context = {
             **self.each_context(request),
-            'title': 'Compliance & Regulatory Audit Hub',
+            'title': 'Compliance and Reports',
             'ledger_count': LedgerEntry.objects.count(),
             'ledger_30d': LedgerEntry.objects.filter(created_at__gte=days_30).count(),
             'audit_count': AuditLog.objects.count(),
@@ -453,8 +652,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return render(request, 'admin/compliance_reports.html', context)
 
     def compliance_download_view(self, request, report_type):
-        if not self._is_goalign_admin(request):
-            return HttpResponseForbidden('Goalign admin access required.')
+        if not self._is_goaling_admin(request):
+            return HttpResponseForbidden('Goaling admin access required.')
         start_date_str = request.GET.get('start_date')
         end_date_str = request.GET.get('end_date')
 
@@ -621,7 +820,7 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return response
 
     def audit_investigate_view(self, request, reference_id):
-        denied = self._forbid_non_goalign_admin(request)
+        denied = self._forbid_non_goaling_admin(request)
         if denied:
             return denied
         # Retrieve ledger transaction and its entries
@@ -655,8 +854,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
     # Operational Action APIs (CSRF & Staff-Protected)
     # --------------------------------------------------------------------------
     def kyc_action_api(self, request):
-        if not self._is_goalign_admin(request):
-            return HttpResponseForbidden('Goalign admin access required.')
+        if not self._is_goaling_admin(request):
+            return HttpResponseForbidden('Goaling admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         app_id = request.POST.get('application_id')
@@ -692,8 +891,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return redirect(next_url)
 
     def withdrawal_action_api(self, request):
-        if not self._is_goalign_admin(request):
-            return HttpResponseForbidden('Goalign admin access required.')
+        if not self._is_goaling_admin(request):
+            return HttpResponseForbidden('Goaling admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         wd_uuid = request.POST.get('withdrawal_uuid')
@@ -733,8 +932,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return redirect(next_url)
 
     def user_status_action_api(self, request):
-        if not self._is_goalign_admin(request):
-            return HttpResponseForbidden('Goalign admin access required.')
+        if not self._is_goaling_admin(request):
+            return HttpResponseForbidden('Goaling admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         user_id = request.POST.get('user_id')
@@ -770,8 +969,8 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return redirect(request.POST.get('next', '/admin/authentication/goalignaccount/'))
 
     def p2p_dispute_action_api(self, request):
-        if not self._is_goalign_admin(request):
-            return HttpResponseForbidden('Goalign admin access required.')
+        if not self._is_goaling_admin(request):
+            return HttpResponseForbidden('Goaling admin access required.')
         if request.method != 'POST':
             return HttpResponseNotAllowed(['POST'])
         order_id = request.POST.get('order_id')
@@ -900,12 +1099,13 @@ class GoalignSuperAdminSite(admin.AdminSite):
         return redirect(next_url)
 
     def heartbeat_api(self, request):
-        denied = self._forbid_non_goalign_admin(request)
+        denied = self._forbid_non_goaling_admin(request)
         if denied:
             return denied
         metrics = self.get_dashboard_metrics()
         
         recent_wds = list(WithdrawalRequest.objects.filter(status='pending').order_by('-created_at').values('withdrawal_uuid', 'amount', 'asset', 'created_at')[:3])
+        recent_deps = list(ManualDeposit.objects.filter(status='pending').order_by('-created_at').values('id', 'amount', 'asset', 'created_at')[:3])
         recent_disputes = list(P2POrder.objects.filter(status='disputed').order_by('-updated_at').values('id', 'crypto_amount', 'asset', 'updated_at')[:3])
         recent_kyc = list(GoalignAccount.objects.filter(kyc_status='pending').order_by('-updated_at').values('id', 'email', 'updated_at')[:3])
 
@@ -917,6 +1117,10 @@ class GoalignSuperAdminSite(admin.AdminSite):
                 'pending_wds': [
                     {'id': str(w['withdrawal_uuid']), 'amount': f"{w['amount']} {w['asset']}", 'created_at': w['created_at'].isoformat() if w['created_at'] else ''}
                     for w in recent_wds
+                ],
+                'pending_deposits': [
+                    {'id': str(d['id']), 'amount': f"{d['amount']} {d['asset']}", 'created_at': d['created_at'].isoformat() if d['created_at'] else ''}
+                    for d in recent_deps
                 ],
                 'disputed_p2p': [
                     {'id': d['id'], 'amount': f"{d['crypto_amount']} {d['asset']}", 'updated_at': d['updated_at'].isoformat() if d['updated_at'] else ''}
@@ -930,7 +1134,7 @@ class GoalignSuperAdminSite(admin.AdminSite):
         })
 
     def analytics_data_api(self, request):
-        denied = self._forbid_non_goalign_admin(request)
+        denied = self._forbid_non_goaling_admin(request)
         if denied:
             return denied
         range_key = request.GET.get('range', '7d')
@@ -943,4 +1147,4 @@ class GoalignSuperAdminSite(admin.AdminSite):
 
 
 # Instantiate global custom admin site with standard 'admin' namespace
-super_admin_site = GoalignSuperAdminSite(name='admin')
+super_admin_site = GoalingSuperAdminSite(name='admin')

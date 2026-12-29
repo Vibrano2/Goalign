@@ -14,7 +14,7 @@ class BalanceAdmin(admin.ModelAdmin):
 
     def user_cell(self, obj):
         email = obj.user.email if hasattr(obj.user, 'email') and obj.user.email else (obj.user.username if obj.user else '-')
-        return format_html('<span style="font-weight: 600; color: #03045E;">{}</span>', email)
+        return format_html('<span style="font-weight: 600; color: var(--text-main);">{}</span>', email)
     user_cell.short_description = "Account Holder"
 
     def asset_badge(self, obj):
@@ -74,7 +74,7 @@ class WithdrawalRequestAdmin(admin.ModelAdmin):
     user_cell.short_description = "Beneficiary"
 
     def asset_badge(self, obj):
-        return format_html('<span style="background: rgba(0, 119, 182, 0.12); color: #0077B6; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 11px;">{}</span> <span style="font-size: 10px; color: #64748B;">{}</span>', obj.asset, obj.network)
+        return format_html('<span style="background: rgba(0, 119, 182, 0.12); color: #0077B6; font-weight: 700; padding: 2px 6px; border-radius: 4px; font-size: 11px;">{}</span> <span style="font-size: 10px; color: var(--text-muted);">{}</span>', obj.asset, obj.network)
     asset_badge.short_description = "Asset / Network"
 
     def amount_formatted(self, obj):

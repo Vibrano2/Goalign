@@ -25,7 +25,7 @@
   <div class="changelist-header">
     <div>
       <h1 class="changelist-title">{{ cl.opts.verbose_name_plural|capfirst }}</h1>
-      <p class="changelist-subtitle">Manage, filter, and inspect {{ cl.opts.verbose_name_plural }} in the platform registry.</p>
+      <p class="changelist-subtitle">View, search and export {{ cl.opts.verbose_name_plural }}.</p>
     </div>
     {% if has_add_permission %}
       <div>
@@ -177,6 +177,12 @@
     padding: 0;
     overflow: hidden;
   }
+  .changelist-results-card .table-wrapper {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+  }
+  .changelist-results-card table { min-width: 640px; }
   .changelist-results-card table {
     width: 100%;
     border-collapse: collapse;
@@ -218,7 +224,17 @@
   }
   @media (max-width: 900px) {
     #content-main { flex-direction: column; }
+    #changelist { width: 100%; }
     .filter-card { width: 100%; }
+    #toolbar { width: 100%; }
+    #toolbar form { flex-wrap: wrap; }
+    #toolbar form #searchbar { min-width: 0; flex: 1; min-height: 44px; }
+    #toolbar form input[type="submit"] { min-height: 44px; }
+    .actions { flex-wrap: wrap; }
+    .actions select, .actions button { min-height: 44px; }
+    .paginator a, .paginator span {
+      display: inline-flex; align-items: center; min-height: 44px;
+    }
   }
   .filter-heading {
     font-size: 12px;
@@ -247,10 +263,12 @@
     gap: 3px;
   }
   .filter-card li a {
-    font-size: 12px;
+    font-size: 13px;
     color: var(--text-muted);
-    display: block;
-    padding: 4px 8px;
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 10px 8px;
     border-radius: 4px;
   }
   .filter-card li a:hover {
