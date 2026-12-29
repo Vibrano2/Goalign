@@ -481,3 +481,61 @@ class ResetPasswordView(APIView):
             return generic
         return Response(
             {'message': 'Password reset successfully. You can now sign in.'})
+
+
+
+class SafePasswordView(APIView):
+    """POST /api/auth/safe-password {current_password, safe_password,
+    totp_code?}. Sets/changes the separate safe (fund) password used
+    to authorize VIP purchases. Requires the login password, plus a
+    TOTP code when 2FA is enabled, like password change."""
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [TwoFactorThrottle]
+
+    def post(self, request):
+        from .member import ensure_member_profile
+
+        account, error = require_own_account(request)
+        if error:
+            return error
+        if not _password_ok(request, request.data.get('current_password')):
+            return Response(
+                {'error': 'Current password is incorrect.'},
+                status=status.HTTP_403_FORBIDDEN)
+        safe_password = request.data.get('safe_password')
+        if not isinstance(safe_password, str) or len(safe_password) < 6:
+            return Response(
+                {'error': 'Safe password must be at least 6 characters.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        if _password_ok(request, safe_password):
+            return Response(
+                {'error': 'Safe password must be different from your '
+                          'login password.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        sec = get_or_create_security(account)
+        if sec.totp_enabled:
+            with transaction.atomic():
+                locked = (AccountSecurity.objects.select_for_update()
+                          .get(account=account))
+                ok = check_totp(
+                    locked,
+                    request.data.get('totp_code')
+                    or request.data.get('code'))
+            if not ok:
+                return Response(
+                    {'error': 'Enter a valid authenticator code to set '
+                              'your safe password.',
+                     'code': 'totp_required'},
+                    status=status.HTTP_403_FORBIDDEN)
+        profile = ensure_member_profile(account)
+        profile.safe_password_hash = make_password(safe_password)
+        profile.safe_failed_attempts = 0
+        profile.safe_locked_until = None
+        profile.save(update_fields=[
+            'safe_password_hash', 'safe_failed_attempts',
+            'safe_locked_until', 'updated_at'])
+        return Response({
+            'message': 'Safe password saved.',
+            'has_safe_password': True,
+        })

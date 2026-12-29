@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
 import useAuthStore from '../store/useAuthStore';
 
@@ -10,6 +10,9 @@ const Register = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [searchParams] = useSearchParams();
+  const [referralCode, setReferralCode] = useState(
+    () => searchParams.get('ref') || '');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
@@ -29,7 +32,7 @@ const Register = () => {
     
     setLoading(true);
     try {
-      const data = await register(email, password, fullName.trim());
+      const data = await register(email, password, fullName.trim(), referralCode.trim() || undefined);
 
       navigate('/verify-email', {
         state: {
@@ -145,6 +148,22 @@ const Register = () => {
                 >
                   {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-secondary">
+                Referral code <span className="text-gray-400">(optional)</span>
+              </label>
+              <div className="mt-1">
+                <input
+                  type="text"
+                  value={referralCode}
+                  onChange={(e) => setReferralCode(e.target.value)}
+                  placeholder="e.g. M1234567"
+                  autoComplete="off"
+                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                />
               </div>
             </div>
 

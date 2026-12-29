@@ -580,7 +580,7 @@ const Admin = () => {
                           onChange={(e) => handleUpdateVip(u.id, e.target.value)}
                           aria-label={`VIP level for ${u.email}`}
                         >
-                          {[0, 1, 2, 3, 4, 5].map((lvl) => (
+                          {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((lvl) => (
                             <option key={lvl} value={lvl}>VIP {lvl}</option>
                           ))}
                         </select>

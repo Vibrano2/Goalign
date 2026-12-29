@@ -17,6 +17,7 @@ from apps.audit.models import AuditLog
 # Action names (kept stable; the dashboard filter uses these).
 ADMIN_FUND_USER = 'ADMIN_FUND_USER'
 ADMIN_VIP_CHANGE = 'ADMIN_VIP_CHANGE'
+VIP_PURCHASED = 'VIP_PURCHASED'
 KYC_APPROVED = 'KYC_APPROVED'
 KYC_REJECTED = 'KYC_REJECTED'
 KYC_STATUS_CHANGED = 'KYC_STATUS_CHANGED'

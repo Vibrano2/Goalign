@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRightLeft,
@@ -41,7 +41,20 @@ const PAYOUT_NETWORKS = {
 const Wallet = () => {
   const { user } = useAuthStore();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState('Overview');
+  const [searchParams] = useSearchParams();
+  // Deep links from the Mine page: /wallet?tab=deposit|withdraw|transfer|history
+  const [activeTab, setActiveTab] = useState(() => {
+    const tab = (searchParams.get('tab') || '').toLowerCase();
+    return {
+      deposit: 'Deposit',
+      withdraw: 'Withdraw',
+      transfer: 'Transfer',
+      history: 'Transaction History',
+      spot: 'Spot',
+      futures: 'Futures',
+      earn: 'Earn',
+    }[tab] || 'Overview';
+  });
   const [unit, setUnit] = useState('USD');
   const [hideBalances, setHideBalances] = useState(false);
   const [search, setSearch] = useState('');

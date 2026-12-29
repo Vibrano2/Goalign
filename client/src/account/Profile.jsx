@@ -1,81 +1,125 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import useAuthStore from '../store/useAuthStore';
 import { API_BASE_URL } from '../utils/api';
-import { 
-  ShieldCheck, ShieldAlert, Key, Smartphone, Crown,
-  Copy, Check, LogOut, ArrowRight, CheckCircle2, AlertTriangle,
-  X, RefreshCw, Lock, Zap, Wallet, LifeBuoy, ChevronRight
+import {
+  ShieldCheck, ShieldAlert, Key, Smartphone, Crown, Settings,
+  Copy, Check, LogOut, CheckCircle2, AlertTriangle, X, RefreshCw,
+  Lock, Wallet, LifeBuoy, ChevronRight, Headset, ReceiptText,
+  TrendingUp, ArrowRightLeft, CircleDollarSign, ArrowUpFromLine,
+  Users, MessageCircle, Crown as CrownIcon, CircleHelp, LayoutGrid,
 } from 'lucide-react';
 import useWalletBalances from '../hooks/useWalletBalances';
 import { formatUSD } from '../utils/balances';
 import SecurityVerificationPanel from '../components/SecurityVerificationPanel';
 import { getAccessToken, setTokens } from '../utils/authTokens.js';
 
+// Mine page (owner screenshot, 2026-12-29): blue header, balance card,
+// More Tools grid, then the existing KYC, security center (now with
+// safe password), verification panel and sign out. Every number is
+// real account data: balance/margin/freeze from the shared wallet
+// valuation, earnings/rewards from the VIP status endpoint.
 export default function Profile() {
   const { user, profile, logout } = useAuthStore();
   const navigate = useNavigate();
 
   const [kycStatus, setKycStatus] = useState(null);
   const [securityStatus, setSecurityStatus] = useState(null);
-  const [vipLevel, setVipLevel] = useState(profile?.vip_level || 0);
-  // Same shared balance calculation as Wallet and Home.
-  const { valuation, isLoading: balancesLoading, priceError } = useWalletBalances(user);
-  const [copiedUid, setCopiedUid] = useState(false);
+  const [vipStatus, setVipStatus] = useState(null);
+  const { balances, priceMap, valuation, isLoading: balancesLoading, priceError } =
+    useWalletBalances(user);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [toast, setToast] = useState(null);
+  const [team, setTeam] = useState(null);
+  const [teamOpen, setTeamOpen] = useState(false);
 
-  // Modals
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
-
-  // Password state
   const [passwords, setPasswords] = useState({ current: '', newPass: '', confirm: '' });
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
-
   const [changeTotpCode, setChangeTotpCode] = useState('');
+
+  // Safe (fund) password form.
+  const [safeForm, setSafeForm] = useState({ current: '', safe: '', confirm: '', totp: '' });
+  const [isSavingSafe, setIsSavingSafe] = useState(false);
 
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 4000);
   };
 
+  const vipLevel = vipStatus?.vip_level ?? profile?.vip_level ?? user?.vip_level ?? 0;
+  const referralCode = vipStatus?.referral_code || user?.referral_code || '';
+
+  // Freeze = locked balances valued in USD with live prices. Coins
+  // without a live price are excluded, never invented.
+  const freezeUSD = useMemo(() => {
+    if (!balances) return null;
+    let total = 0;
+    for (const b of balances) {
+      const locked = parseFloat(b.locked) || 0;
+      if (!locked) continue;
+      const price = priceMap?.[String(b.asset || '').toUpperCase()]?.price;
+      if (price) total += locked * price;
+    }
+    return total;
+  }, [balances, priceMap]);
+
   const fetchProfileData = async () => {
     if (!user) return;
     try {
       const [kycRes, vipRes, secRes] = await Promise.all([
         fetch(`${API_BASE_URL}/api/kyc/status/${user.uid}`),
-        fetch(`${API_BASE_URL}/api/vip/status/${user.uid}`),
+        fetch(`${API_BASE_URL}/api/vip/status/${user.dbId || user.uid}`),
         fetch(`${API_BASE_URL}/api/auth/security`, {
           headers: { Authorization: `Bearer ${getAccessToken()}` },
-        })
+        }),
       ]);
-
-      const kycData = await kycRes.json();
+      const kycData = await kycRes.json().catch(() => ({}));
       if (kycData?.status) setKycStatus(kycData.status);
-
-      const vipData = await vipRes.json();
-      if (vipData?.vipLevel !== undefined || vipData?.vip_level !== undefined) {
-        setVipLevel(vipData.vipLevel ?? vipData.vip_level ?? 0);
-      }
-
-      if (secRes.ok) {
-        const secData = await secRes.json();
-        setSecurityStatus(secData);
-      }
+      const vipData = await vipRes.json().catch(() => ({}));
+      if (vipRes.ok) setVipStatus(vipData);
+      if (secRes.ok) setSecurityStatus(await secRes.json());
     } catch (err) {
       console.error('Failed to load profile details:', err);
     }
   };
 
   useEffect(() => {
+    // Fetch-on-mount: setState happens after awaited network calls.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchProfileData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
 
-  const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text);
-    setCopiedUid(true);
-    showToast('User ID copied to clipboard');
-    setTimeout(() => setCopiedUid(false), 2000);
+  // /profile#security deep link (from the VIP page safe-password prompt).
+  useEffect(() => {
+    if (window.location.hash === '#security') {
+      document.getElementById('security-center')
+        ?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, []);
+
+  const copyReferral = () => {
+    if (!referralCode) return;
+    navigator.clipboard.writeText(referralCode);
+    setCopiedCode(true);
+    showToast('Referral code copied');
+    setTimeout(() => setCopiedCode(false), 2000);
+  };
+
+  const openTeam = async () => {
+    setTeamOpen(true);
+    if (team !== null) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/vip/team`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not load your team.');
+      setTeam(data.team || []);
+    } catch (err) {
+      showToast(err.message, 'error');
+      setTeam([]);
+    }
   };
 
   const handleChangePassword = async (e) => {
@@ -88,7 +132,6 @@ export default function Profile() {
       showToast('New passwords do not match', 'error');
       return;
     }
-
     setIsUpdatingPassword(true);
     try {
       const res = await fetch(`${API_BASE_URL}/api/auth/password/change`, {
@@ -108,7 +151,6 @@ export default function Profile() {
         showToast(data.error || 'Failed to update password', 'error');
         return;
       }
-      // Server revoked all refresh tokens and issued a fresh pair.
       if (data.access && data.refresh) setTokens(data);
       showToast('Password updated. Other sessions were signed out.');
       setIsPasswordModalOpen(false);
@@ -121,400 +163,598 @@ export default function Profile() {
     }
   };
 
+  const handleSaveSafePassword = async (e) => {
+    e.preventDefault();
+    if (safeForm.safe.length < 6) {
+      showToast('Safe password must be at least 6 characters', 'error');
+      return;
+    }
+    if (safeForm.safe !== safeForm.confirm) {
+      showToast('Safe passwords do not match', 'error');
+      return;
+    }
+    setIsSavingSafe(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/auth/safe-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          current_password: safeForm.current,
+          safe_password: safeForm.safe,
+          totp_code: safeForm.totp.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Could not save safe password', 'error');
+        return;
+      }
+      showToast('Safe password saved. Use it to buy VIP packages.');
+      setSafeForm({ current: '', safe: '', confirm: '', totp: '' });
+      setVipStatus((prev) => (prev ? { ...prev, has_safe_password: true } : prev));
+    } catch (err) {
+      showToast(err.message || 'Could not save safe password', 'error');
+    } finally {
+      setIsSavingSafe(false);
+    }
+  };
+
   const handleLogout = async () => {
     await logout();
     navigate('/login');
   };
 
   const isAdmin = Boolean(user?.isAdmin || user?.is_admin || profile?.is_admin);
+  const displayName = user?.displayName || 'Goaling Trader';
+  const money = (v) => (balancesLoading && !valuation ? '...' : formatUSD(v));
+  const stat = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n)
+      ? n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : '0.00';
+  };
+
+  const tools = [
+    { label: 'My Wallet', icon: Wallet, color: 'text-[#2185ff]', go: () => navigate('/wallet') },
+    { label: 'Transfer', icon: ArrowRightLeft, color: 'text-sky-500', go: () => navigate('/wallet?tab=transfer') },
+    { label: 'Wallet Recharge', icon: CircleDollarSign, color: 'text-red-500', go: () => navigate('/wallet?tab=deposit') },
+    { label: 'Wallet Withdrawal', icon: ArrowUpFromLine, color: 'text-teal-500', go: () => navigate('/wallet?tab=withdraw') },
+    { label: 'My Team', icon: Users, color: 'text-[#2185ff]', go: openTeam },
+    { label: 'My Messages', icon: MessageCircle, color: 'text-teal-500', go: () => navigate('/help') },
+    { label: 'Member Center', icon: CrownIcon, color: 'text-teal-500', go: () => navigate('/vip') },
+    { label: 'FAQ', icon: CircleHelp, color: 'text-orange-500', go: () => navigate('/help') },
+    { label: 'Platform', icon: LayoutGrid, color: 'text-[#2185ff]', go: () => navigate('/about') },
+  ];
+
+  const inputClass =
+    'w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 text-gray-800 text-sm focus:outline-none focus:border-[#2185ff]';
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-[#03045E] via-[#03045E] to-[#0077B6] text-white p-4 md:p-6 pb-24 font-sans w-full max-w-full overflow-x-clip">
-      {/* Toast Notification */}
+    <div className="min-h-screen bg-[#f5f6fa] pb-24 font-sans w-full max-w-full overflow-x-clip">
       {toast && (
-        <div className={`fixed top-5 right-5 z-50 flex items-center gap-3 px-5 py-3 rounded-xl shadow-2xl backdrop-blur-md border ${
-          toast.type === 'error' ? 'bg-red-500/20 border-red-500/50 text-red-200' : 'bg-emerald-500/20 border-emerald-500/50 text-emerald-200'
+        <div className={`fixed top-5 right-5 z-50 flex items-center gap-3 px-5 py-3 rounded-xl shadow-2xl border ${
+          toast.type === 'error'
+            ? 'bg-red-50 border-red-300 text-red-700'
+            : 'bg-emerald-50 border-emerald-300 text-emerald-700'
         }`}>
-          {toast.type === 'error' ? <AlertTriangle className="w-5 h-5 text-red-400" /> : <CheckCircle2 className="w-5 h-5 text-emerald-400" />}
+          {toast.type === 'error'
+            ? <AlertTriangle className="w-5 h-5" />
+            : <CheckCircle2 className="w-5 h-5" />}
           <span className="text-sm font-semibold">{toast.message}</span>
-          <button onClick={() => setToast(null)} className="ml-2 text-[#90E0EF]/80 hover:text-white">
+          <button onClick={() => setToast(null)} className="ml-2 opacity-70 hover:opacity-100">
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      <div className="max-w-4xl mx-auto space-y-6 w-full min-w-0">
-        
-        {/* Profile Card Header */}
-        <div className="bg-gradient-to-br from-[#0077B6]/50 via-[#03045E]/80 to-[#00B4D8]/25 rounded-2xl p-6 md:p-8 border border-[#00B4D8]/40 shadow-2xl relative overflow-hidden">
-          <div className="absolute -right-20 -top-20 w-72 h-72 bg-[#00B4D8]/10 rounded-full blur-3xl pointer-events-none"></div>
-
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 relative z-10">
-            <div className="flex items-center gap-4">
-              <div className="w-20 h-20 rounded-2xl bg-gradient-to-tr from-[#0077B6] to-[#00B4D8] border border-[#90E0EF]/50 flex items-center justify-center text-3xl font-black text-white shadow-xl">
-                {user?.displayName ? user.displayName.charAt(0).toUpperCase() : user?.email?.charAt(0).toUpperCase() || 'U'}
-              </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2 mb-1">
-                  <h1 className="text-2xl font-black text-white">{user?.displayName || 'Goalign Trader'}</h1>
-                  
-                  {/* VIP Badge */}
-                  <button 
-                    onClick={() => navigate('/vip')}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-400 border border-amber-500/30 hover:border-amber-400 transition"
-                  >
-                    <Crown className="w-3.5 h-3.5" />
-                    VIP {vipLevel}
-                  </button>
-
-                  {/* Admin Badge */}
-                  {isAdmin && (
-                    <button 
-                      onClick={() => navigate('/admin')}
-                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-[#00B4D8]/20 text-[#00B4D8] border border-[#00B4D8]/40 hover:bg-[#00B4D8]/30 transition"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      Administrator
-                    </button>
-                  )}
-                </div>
-
-                <p className="text-xs text-[#90E0EF]/80 mb-2">{user?.email}</p>
-
-                {/* UID with copy button */}
-                <div className="inline-flex items-center gap-2 bg-[#03045E]/70 px-3 py-1 rounded-lg border border-[#00B4D8]/30/60 text-xs">
-                  <span className="text-[#90E0EF]/80">UID:</span>
-                  <span className="font-mono font-bold text-[#CAF0F8]">
-                    {user?.uid != null
-                      ? /^\d+$/.test(String(user.uid))
-                        ? String(198909 + Number(user.uid))
-                        : String(user.uid).length > 12
-                          ? `${String(user.uid).slice(0, 12)}...`
-                          : String(user.uid)
-                      : 'N/A'}
-                  </span>
-                  <button 
-                    onClick={() => user?.uid != null && copyToClipboard(/^\d+$/.test(String(user.uid)) ? String(198909 + Number(user.uid)) : String(user.uid))}
-                    className="text-[#90E0EF]/80 hover:text-white transition"
-                    title="Copy full UID"
-                  >
-                    {copiedUid ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto">
-              {isAdmin && (
-                <button
-                  onClick={() => navigate('/admin')}
-                  className="px-5 py-3 rounded-xl bg-gradient-to-r from-[#00B4D8] to-[#0077B6] hover:from-[#00B4D8]/90 hover:to-[#00B4D8] text-slate-950 font-black text-xs uppercase tracking-wider transition shadow-lg shadow-[#00B4D8]/20 flex items-center justify-center gap-2"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  Admin Console
-                </button>
-              )}
-              <button
-                onClick={() => setIsSignOutModalOpen(true)}
-                className="px-5 py-3 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 font-bold text-xs transition flex items-center justify-center gap-2"
-              >
-                <LogOut className="w-4 h-4" />
-                Sign Out
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Portfolio Balance Summary */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* Blue header */}
+      <div className="bg-[#2185ff] px-4 pt-5 pb-16 rounded-b-3xl text-white">
+        <div className="max-w-2xl mx-auto relative">
           <button
             type="button"
-            onClick={() => navigate('/wallet')}
-            className="bg-[#0077B6]/15 backdrop-blur rounded-2xl border border-[#00B4D8]/25 p-5 shadow-lg text-left min-w-0 hover:border-[#00B4D8]/50 transition"
+            aria-label="Account settings"
+            onClick={() => document.getElementById('security-center')
+              ?.scrollIntoView({ behavior: 'smooth' })}
+            className="absolute right-0 top-0 text-white/90 hover:text-white"
           >
-            <div className="flex items-center gap-2 text-xs text-[#90E0EF]/80 mb-1">
-              <Wallet className="w-4 h-4 text-[#00B4D8]" />
-              Total Balance
-            </div>
-            <div className="text-xl font-black text-white font-mono truncate">
-              {balancesLoading && !valuation ? '...' : formatUSD(valuation?.totalUSD)}
-            </div>
-            <div className="text-[11px] text-[#90E0EF]/80 mt-1 truncate">
-              Spot {formatUSD(valuation?.spotTotalUSD)} · Futures {formatUSD(valuation?.futuresTotalUSD)} · Earn {formatUSD(valuation?.earnTotalUSD)}
-            </div>
-            {priceError && (
-              <div className="text-[11px] text-amber-400 mt-1">Live prices unavailable</div>
-            )}
-            <span className="mt-3 text-xs font-bold text-[#00B4D8] flex items-center gap-1">
-              Open Wallet <ArrowRight className="w-3 h-3" />
-            </span>
+            <Settings className="w-6 h-6" />
           </button>
-
-          <div className="bg-[#0077B6]/15 backdrop-blur rounded-2xl border border-[#00B4D8]/25 p-5 shadow-lg">
-            <div className="flex items-center gap-2 text-xs text-[#90E0EF]/80 mb-1">
-              <Zap className="w-4 h-4 text-emerald-400" />
-              Futures Account
+          <div className="flex items-center gap-4">
+            <div className="w-16 h-16 rounded-full bg-white/20 border-2 border-white/40 flex items-center justify-center text-2xl font-black shrink-0">
+              {displayName.charAt(0).toUpperCase()}
             </div>
-            <div className="text-xl font-black text-white font-mono truncate">{balancesLoading && !valuation ? '...' : formatUSD(valuation?.futuresTotalUSD)}</div>
-            <button 
-              onClick={() => navigate('/futures')} 
-              className="mt-3 text-xs font-bold text-emerald-400 hover:underline flex items-center gap-1"
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-xl font-black truncate">{displayName}</h1>
+                <button
+                  type="button"
+                  onClick={() => navigate('/vip')}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-orange-500 text-white"
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  VIP{vipLevel}
+                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/admin')}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-white/20 text-white border border-white/40"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Administrator
+                  </button>
+                )}
+              </div>
+              {referralCode ? (
+                <button
+                  type="button"
+                  onClick={copyReferral}
+                  className="text-sm text-white/90 mt-1 flex items-center gap-1.5"
+                >
+                  Referral code: {referralCode}
+                  {copiedCode
+                    ? <Check className="w-4 h-4" />
+                    : <Copy className="w-4 h-4" />}
+                </button>
+              ) : (
+                <p className="text-sm text-white/90 mt-1">{user?.email}</p>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="px-4 -mt-10 relative z-10 max-w-2xl mx-auto space-y-4">
+        {/* Quick actions */}
+        <div className="bg-white rounded-2xl shadow-md p-4 grid grid-cols-3 text-center">
+          {[
+            { label: 'My Investments', icon: TrendingUp, go: () => navigate('/invest') },
+            { label: 'Billing Details', icon: ReceiptText, go: () => navigate('/vip?tab=records') },
+            { label: 'Online Service', icon: Headset, go: () => navigate('/help') },
+          ].map(({ label, icon: Icon, go }) => (
+            <button key={label} type="button" onClick={go} className="py-1">
+              <Icon className="w-7 h-7 mx-auto text-gray-700" />
+              <span className="block text-xs text-gray-500 mt-2">{label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Balance card */}
+        <div className="bg-white rounded-2xl shadow-md p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-gray-800">Balance</div>
+              <div className="text-3xl font-black text-gray-900 truncate">
+                {money(valuation?.totalUSD)}
+              </div>
+              {priceError && (
+                <div className="text-[11px] text-amber-600 mt-1">
+                  Live prices unavailable, some coins are not valued.
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/wallet?tab=withdraw')}
+              className="bg-[#2185ff] hover:bg-[#1a74e0] text-white font-bold rounded-l-full rounded-r-xl px-6 py-3 shrink-0 transition"
             >
-              Open Derivatives <ArrowRight className="w-3 h-3" />
+              Withdraw
             </button>
           </div>
-
-          <div className="bg-[#0077B6]/15 backdrop-blur rounded-2xl border border-[#00B4D8]/25 p-5 shadow-lg">
-            <div className="flex items-center gap-2 text-xs text-[#90E0EF]/80 mb-1">
-              <Crown className="w-4 h-4 text-amber-400" />
-              VIP Tier Privilege
-            </div>
-            <div className="text-xl font-black text-amber-400 font-mono">Level {vipLevel}</div>
-            <button 
-              onClick={() => navigate('/vip')} 
-              className="mt-3 text-xs font-bold text-amber-400 hover:underline flex items-center gap-1"
-            >
-              Upgrade & Limits <ArrowRight className="w-3 h-3" />
-            </button>
+          <div className="grid grid-cols-4 gap-2 mt-5 text-center">
+            {[
+              { label: 'Total Earnings', value: stat(vipStatus?.total_earnings_usdt) },
+              { label: 'Total Rewards', value: stat(vipStatus?.total_rewards_usdt) },
+              { label: 'Margin', value: stat(valuation?.futuresTotalUSD) },
+              { label: 'Freeze', value: stat(freezeUSD) },
+            ].map(({ label, value }) => (
+              <div key={label} className="min-w-0">
+                <div className="font-black text-gray-900 truncate">{value}</div>
+                <div className="text-[11px] text-gray-400 mt-0.5">{label}</div>
+              </div>
+            ))}
           </div>
         </div>
 
-        {/* Identity Verification (KYC) Card */}
-        <div className="bg-[#0077B6]/15 backdrop-blur rounded-2xl border border-[#00B4D8]/25 p-6 shadow-xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        {/* More Tools */}
+        <div className="bg-white rounded-2xl shadow-md p-5">
+          <h2 className="font-black text-gray-900 mb-4">More Tools</h2>
+          <div className="grid grid-cols-3 gap-y-6 text-center">
+            {tools.map(({ label, icon: Icon, color, go }) => (
+              <button key={label} type="button" onClick={go} className="py-1">
+                <Icon className={`w-9 h-9 mx-auto ${color}`} />
+                <span className="block text-xs text-gray-500 mt-2 px-1">{label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* My Team */}
+        {teamOpen && (
+          <div className="bg-white rounded-2xl shadow-md p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="font-black text-gray-900">My Team</h2>
+              <button
+                type="button"
+                onClick={() => setTeamOpen(false)}
+                className="text-gray-400 hover:text-gray-600"
+                aria-label="Close team"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-gray-500 mt-1">
+              People who registered with your referral code {referralCode}.
+            </p>
+            {team === null ? (
+              <p className="text-sm text-gray-500 mt-4">Loading team...</p>
+            ) : team.length === 0 ? (
+              <p className="text-sm text-gray-500 mt-4">
+                No team members yet. Share your referral code to invite people.
+              </p>
+            ) : (
+              <ul className="divide-y divide-gray-100 mt-2">
+                {team.map((member, i) => (
+                  <li key={i} className="py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-bold text-sm text-gray-800 truncate">
+                        {member.display_name}
+                      </div>
+                      <div className="text-xs text-gray-400">
+                        {member.email_masked} · joined{' '}
+                        {new Date(member.joined_at).toLocaleDateString('en-GB')}
+                      </div>
+                    </div>
+                    <span className="text-xs font-black bg-orange-100 text-orange-600 px-2 py-0.5 rounded-full shrink-0">
+                      VIP{member.vip_level}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {/* KYC */}
+        <div className="bg-white rounded-2xl shadow-md p-5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
           <div className="flex items-center gap-4">
-            <div className={`w-14 h-14 rounded-2xl flex items-center justify-center text-xl font-bold border ${
-              kycStatus === 'verified' 
-                ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40' 
+            <div className={`w-12 h-12 rounded-2xl flex items-center justify-center border ${
+              kycStatus === 'verified'
+                ? 'bg-emerald-50 text-emerald-600 border-emerald-200'
                 : kycStatus === 'pending'
-                ? 'bg-amber-500/20 text-amber-400 border-amber-500/40 animate-pulse'
-                : 'bg-[#03045E]/70 text-[#90E0EF]/80 border-[#00B4D8]/30'
+                  ? 'bg-amber-50 text-amber-600 border-amber-200'
+                  : 'bg-gray-50 text-gray-400 border-gray-200'
             }`}>
-              {kycStatus === 'verified' ? <CheckCircle2 className="w-7 h-7" /> : kycStatus === 'pending' ? <RefreshCw className="w-7 h-7 animate-spin" /> : <ShieldAlert className="w-7 h-7" />}
+              {kycStatus === 'verified'
+                ? <CheckCircle2 className="w-6 h-6" />
+                : kycStatus === 'pending'
+                  ? <RefreshCw className="w-6 h-6 animate-spin" />
+                  : <ShieldAlert className="w-6 h-6" />}
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-bold text-base text-white">Identity Verification (KYC)</h3>
-                <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
-                  kycStatus === 'verified' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' :
-                  kycStatus === 'pending' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' :
-                  'bg-[#03045E]/70 text-[#90E0EF]/80 border border-[#00B4D8]/30'
-                }`}>
-                  {kycStatus || '—'}
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-bold text-gray-900">Identity Verification (KYC)</h3>
+                <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-gray-100 text-gray-500">
+                  {kycStatus || 'unknown'}
                 </span>
               </div>
-              <p className="text-xs text-[#90E0EF]/80 mt-1">
+              <p className="text-xs text-gray-500 mt-1">
                 {kycStatus === 'verified'
                   ? 'Your identity is verified.'
                   : kycStatus === 'pending'
-                  ? 'Your submission is undergoing security verification.'
-                  : kycStatus
-                  ? 'Complete verification to unlock higher limits.'
-                  : 'KYC status unavailable right now.'}
+                    ? 'Your submission is undergoing security verification.'
+                    : kycStatus
+                      ? 'Complete verification to unlock higher limits.'
+                      : 'KYC status unavailable right now.'}
               </p>
             </div>
           </div>
-
           <button
+            type="button"
             onClick={() => navigate('/kyc')}
-            className={`px-5 py-2.5 rounded-xl font-black text-xs transition ${
-              kycStatus === 'verified'
-                ? 'bg-[#03045E]/70 hover:bg-[#0077B6]/40 text-[#CAF0F8] border border-[#00B4D8]/30'
-                : 'bg-[#00B4D8] hover:bg-[#00B4D8]/90 text-slate-950 shadow-lg shadow-[#00B4D8]/20'
-            }`}
+            className="px-5 py-2.5 rounded-xl font-black text-xs bg-[#2185ff] hover:bg-[#1a74e0] text-white transition shrink-0"
           >
-            {kycStatus === 'verified' ? 'View Verification' : kycStatus === 'pending' ? 'Check Review Status' : 'Verify Account Now'}
+            {kycStatus === 'verified'
+              ? 'View Verification'
+              : kycStatus === 'pending' ? 'Check Review Status' : 'Verify Account Now'}
           </button>
         </div>
 
-        {/* Security Management Center */}
-        <div className="bg-[#0077B6]/15 backdrop-blur rounded-2xl border border-[#00B4D8]/25 overflow-hidden shadow-xl">
-          <div className="px-6 py-4 border-b border-[#00B4D8]/25 flex justify-between items-center">
-            <h3 className="font-bold text-base text-white flex items-center gap-2">
-              <Lock className="w-4 h-4 text-[#00B4D8]" />
+        {/* Security center */}
+        <div id="security-center" className="bg-white rounded-2xl shadow-md overflow-hidden scroll-mt-24">
+          <div className="px-5 py-4 border-b border-gray-100">
+            <h3 className="font-bold text-gray-900 flex items-center gap-2">
+              <Lock className="w-4 h-4 text-[#2185ff]" />
               Account Security Center
             </h3>
-            <span className="text-xs text-[#90E0EF]/80">Password, email verification and 2FA</span>
+            <p className="text-xs text-gray-400 mt-0.5">
+              Login password, safe password, email verification and 2FA
+            </p>
           </div>
 
-          <div className="divide-y divide-[#00B4D8]/20">
-            {/* Change Password */}
-            <div className="p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 hover:bg-[#0077B6]/20 transition">
+          <div className="divide-y divide-gray-100">
+            <div className="p-5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#03045E]/70 border border-[#00B4D8]/30 flex items-center justify-center text-[#00B4D8]">
+                <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center text-[#2185ff]">
                   <Key className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="font-bold text-sm text-white">Login Password</div>
-                  <div className="text-xs text-[#90E0EF]/80 mt-0.5">Used for account login and withdrawal authorization</div>
+                  <div className="font-bold text-sm text-gray-800">Login Password</div>
+                  <div className="text-xs text-gray-400 mt-0.5">
+                    Used for account login and withdrawal authorization
+                  </div>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setIsPasswordModalOpen(true)}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-[#03045E]/70 hover:bg-[#0077B6]/40 text-[#CAF0F8] border border-[#00B4D8]/30 transition"
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-gray-50 hover:bg-blue-50 text-gray-700 border border-gray-200 transition"
               >
                 Change Password
               </button>
             </div>
 
-            {/* 2FA Authenticator */}
-            <div className="p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 hover:bg-[#0077B6]/20 transition">
+            {/* Safe password */}
+            <form onSubmit={handleSaveSafePassword} className="p-5 space-y-3">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#03045E]/70 border border-[#00B4D8]/30 flex items-center justify-center text-emerald-400">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 flex items-center justify-center text-amber-600">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-gray-800 flex items-center gap-2">
+                    Safe Password
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                      vipStatus?.has_safe_password
+                        ? 'bg-emerald-50 text-emerald-600'
+                        : 'bg-gray-100 text-gray-500'
+                    }`}>
+                      {vipStatus
+                        ? (vipStatus.has_safe_password ? 'Set' : 'Not set')
+                        : 'unknown'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-gray-400 mt-0.5">
+                    Separate password required to buy VIP packages. It must
+                    be different from your login password.
+                  </div>
+                </div>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <input
+                  type="password"
+                  required
+                  value={safeForm.current}
+                  onChange={(e) => setSafeForm({ ...safeForm, current: e.target.value })}
+                  placeholder="Current login password"
+                  autoComplete="current-password"
+                  className={inputClass}
+                />
+                <input
+                  type="password"
+                  required
+                  value={safeForm.safe}
+                  onChange={(e) => setSafeForm({ ...safeForm, safe: e.target.value })}
+                  placeholder="New safe password (min. 6 characters)"
+                  autoComplete="new-password"
+                  className={inputClass}
+                />
+                <input
+                  type="password"
+                  required
+                  value={safeForm.confirm}
+                  onChange={(e) => setSafeForm({ ...safeForm, confirm: e.target.value })}
+                  placeholder="Confirm safe password"
+                  autoComplete="new-password"
+                  className={inputClass}
+                />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={safeForm.totp}
+                  onChange={(e) => setSafeForm({ ...safeForm, totp: e.target.value })}
+                  placeholder="Authenticator code (only if 2FA is on)"
+                  className={inputClass}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isSavingSafe}
+                className="px-5 py-2.5 rounded-xl font-black text-xs bg-[#2185ff] hover:bg-[#1a74e0] disabled:opacity-50 text-white transition flex items-center gap-2"
+              >
+                {isSavingSafe && <RefreshCw className="w-4 h-4 animate-spin" />}
+                {vipStatus?.has_safe_password ? 'Change Safe Password' : 'Set Safe Password'}
+              </button>
+            </form>
+
+            <div className="p-5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center text-emerald-600">
                   <Smartphone className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm text-white">Two-Factor Authentication (2FA)</span>
-                    <span className={`px-2 py-0.2 rounded text-[10px] font-black uppercase ${
+                  <div className="font-bold text-sm text-gray-800 flex items-center gap-2 flex-wrap">
+                    Two-Factor Authentication (2FA)
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
                       securityStatus?.totp_enabled
-                        ? 'bg-emerald-500/20 text-emerald-400'
-                        : 'bg-[#03045E]/70 text-[#90E0EF]/80'
+                        ? 'bg-emerald-50 text-emerald-600'
+                        : 'bg-gray-100 text-gray-500'
                     }`}>
-                      {securityStatus ? (securityStatus.totp_enabled ? 'Enabled' : 'Not enabled') : '—'}
+                      {securityStatus
+                        ? (securityStatus.totp_enabled ? 'Enabled' : 'Not enabled')
+                        : 'unknown'}
                     </span>
                   </div>
-                  <div className="text-xs text-[#90E0EF]/80 mt-0.5">Authenticator app (TOTP), required at login and for withdrawals when enabled</div>
+                  <div className="text-xs text-gray-400 mt-0.5">
+                    Authenticator app (TOTP), required at login and for
+                    withdrawals when enabled
+                  </div>
                 </div>
               </div>
               <button
-                onClick={() => document.getElementById('security-panel')?.scrollIntoView({ behavior: 'smooth' })}
-                className="px-4 py-2 rounded-xl text-xs font-bold transition bg-[#00B4D8] hover:bg-[#00B4D8]/90 text-slate-950 shadow-md shadow-[#00B4D8]/10"
+                type="button"
+                onClick={() => document.getElementById('security-panel')
+                  ?.scrollIntoView({ behavior: 'smooth' })}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-[#2185ff] hover:bg-[#1a74e0] text-white transition"
               >
                 Manage 2FA
               </button>
             </div>
-
           </div>
         </div>
 
-        {/* Support entry */}
-        <div className="bg-[#0077B6]/15 backdrop-blur rounded-2xl border border-[#00B4D8]/25 overflow-hidden shadow-xl">
+        {/* Support + sign out */}
+        <div className="bg-white rounded-2xl shadow-md overflow-hidden">
           <button
             type="button"
             onClick={() => navigate('/help')}
-            className="w-full p-6 flex items-center justify-between gap-4 hover:bg-[#0077B6]/20 transition text-left min-w-0"
+            className="w-full p-5 flex items-center justify-between gap-4 hover:bg-gray-50 transition text-left"
           >
-            <span className="flex items-center gap-3 min-w-0">
-              <span className="w-10 h-10 rounded-xl bg-[#03045E]/70 border border-[#00B4D8]/30 flex items-center justify-center text-[#00B4D8] shrink-0">
+            <span className="flex items-center gap-3">
+              <span className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center text-[#2185ff]">
                 <LifeBuoy className="w-5 h-5" />
               </span>
-              <span className="min-w-0">
-                <span className="block font-bold text-sm text-white">Support</span>
-                <span className="block text-xs text-[#90E0EF]/80 mt-0.5 truncate">Help Center and contact options</span>
+              <span>
+                <span className="block font-bold text-sm text-gray-800">Support</span>
+                <span className="block text-xs text-gray-400 mt-0.5">
+                  Help Center and contact options
+                </span>
               </span>
             </span>
-            <ChevronRight className="w-5 h-5 text-[#90E0EF]/80 shrink-0" />
+            <ChevronRight className="w-5 h-5 text-gray-300" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsSignOutModalOpen(true)}
+            className="w-full p-5 flex items-center gap-3 border-t border-gray-100 hover:bg-red-50 transition text-left"
+          >
+            <span className="w-10 h-10 rounded-xl bg-red-50 flex items-center justify-center text-red-500">
+              <LogOut className="w-5 h-5" />
+            </span>
+            <span className="font-bold text-sm text-red-500">Sign Out</span>
           </button>
         </div>
 
+        <div id="security-panel" className="scroll-mt-24">
+          <SecurityVerificationPanel dark={false} />
+        </div>
       </div>
 
       {/* Change Password Modal */}
       {isPasswordModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-[#0077B6]/15 backdrop-blur rounded-2xl border border-[#00B4D8]/25 max-w-md w-full p-6 shadow-2xl relative">
-            <button 
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl relative">
+            <button
+              type="button"
               onClick={() => setIsPasswordModalOpen(false)}
-              className="absolute top-5 right-5 text-[#90E0EF]/80 hover:text-white"
+              className="absolute top-5 right-5 text-gray-400 hover:text-gray-600"
+              aria-label="Close"
             >
               <X className="w-5 h-5" />
             </button>
-
             <div className="flex items-center gap-3 mb-4">
-              <div className="w-10 h-10 rounded-xl bg-[#00B4D8]/20 border border-[#00B4D8]/30 flex items-center justify-center text-[#00B4D8]">
+              <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center text-[#2185ff]">
                 <Key className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="font-black text-lg text-white">Update Password</h3>
-                <p className="text-xs text-[#90E0EF]/80">Ensure a strong combination of letters & numbers</p>
+                <h3 className="font-black text-lg text-gray-900">Update Password</h3>
+                <p className="text-xs text-gray-400">
+                  Ensure a strong combination of letters and numbers
+                </p>
               </div>
             </div>
-
             <form onSubmit={handleChangePassword} className="space-y-4">
               <div>
-                <label className="text-xs font-bold text-[#CAF0F8] mb-1.5 block">Current Password</label>
-                <input 
+                <label className="text-xs font-bold text-gray-600 mb-1.5 block">
+                  Current Password
+                </label>
+                <input
                   type="password"
                   required
                   value={passwords.current}
-                  onChange={e => setPasswords({...passwords, current: e.target.value})}
-                  className="w-full bg-[#03045E]/70 border border-[#00B4D8]/30 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
+                  onChange={(e) => setPasswords({ ...passwords, current: e.target.value })}
+                  className={inputClass}
                 />
               </div>
-
               <div>
-                <label className="text-xs font-bold text-[#CAF0F8] mb-1.5 block">New Password (Min. 8 characters)</label>
-                <input 
+                <label className="text-xs font-bold text-gray-600 mb-1.5 block">
+                  New Password (Min. 8 characters)
+                </label>
+                <input
                   type="password"
                   required
                   value={passwords.newPass}
-                  onChange={e => setPasswords({...passwords, newPass: e.target.value})}
-                  className="w-full bg-[#03045E]/70 border border-[#00B4D8]/30 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
+                  onChange={(e) => setPasswords({ ...passwords, newPass: e.target.value })}
+                  className={inputClass}
                 />
               </div>
-
               <div>
-                <label className="text-xs font-bold text-[#CAF0F8] mb-1.5 block">Confirm New Password</label>
-                <input 
+                <label className="text-xs font-bold text-gray-600 mb-1.5 block">
+                  Confirm New Password
+                </label>
+                <input
                   type="password"
                   required
                   value={passwords.confirm}
-                  onChange={e => setPasswords({...passwords, confirm: e.target.value})}
-                  className="w-full bg-[#03045E]/70 border border-[#00B4D8]/30 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
+                  onChange={(e) => setPasswords({ ...passwords, confirm: e.target.value })}
+                  className={inputClass}
                 />
               </div>
-
               <div>
-                <label className="text-xs font-bold text-[#CAF0F8] mb-1.5 block">Authenticator Code (only if 2FA is enabled)</label>
+                <label className="text-xs font-bold text-gray-600 mb-1.5 block">
+                  Authenticator Code (only if 2FA is enabled)
+                </label>
                 <input
                   type="text"
                   inputMode="numeric"
                   autoComplete="one-time-code"
                   maxLength={6}
                   value={changeTotpCode}
-                  onChange={e => setChangeTotpCode(e.target.value)}
-                  className="w-full bg-[#03045E]/70 border border-[#00B4D8]/30 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
+                  onChange={(e) => setChangeTotpCode(e.target.value)}
+                  className={inputClass}
                 />
               </div>
-
-              <div className="pt-2">
-                <button
-                  type="submit"
-                  disabled={isUpdatingPassword}
-                  className="w-full py-3.5 rounded-xl bg-[#00B4D8] hover:bg-[#00B4D8]/90 text-slate-950 font-black text-xs uppercase tracking-wider transition shadow-lg shadow-[#00B4D8]/20 flex items-center justify-center gap-2"
-                >
-                  {isUpdatingPassword ? <RefreshCw className="w-4 h-4 animate-spin" /> : 'Confirm Password Change'}
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={isUpdatingPassword}
+                className="w-full py-3.5 rounded-xl bg-[#2185ff] hover:bg-[#1a74e0] disabled:opacity-50 text-white font-black text-xs uppercase tracking-wider transition flex items-center justify-center gap-2"
+              >
+                {isUpdatingPassword
+                  ? <RefreshCw className="w-4 h-4 animate-spin" />
+                  : 'Confirm Password Change'}
+              </button>
             </form>
           </div>
         </div>
       )}
 
-      {/* Sign Out Confirmation Modal */}
-      <div id="security-panel" className="max-w-4xl mx-auto mt-6">
-        <SecurityVerificationPanel dark />
-      </div>
+      {/* Sign Out Modal */}
       {isSignOutModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-[#0077B6]/15 backdrop-blur rounded-2xl border border-[#00B4D8]/25 max-w-sm w-full p-6 shadow-2xl text-center">
-            <div className="w-12 h-12 rounded-full bg-red-500/20 border border-red-500/40 text-red-400 flex items-center justify-center mx-auto mb-4">
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl text-center">
+            <div className="w-12 h-12 rounded-full bg-red-50 text-red-500 flex items-center justify-center mx-auto mb-4">
               <LogOut className="w-6 h-6" />
             </div>
-
-            <h3 className="font-black text-lg text-white mb-2">Sign Out of Goalign?</h3>
-            <p className="text-xs text-[#90E0EF]/80 mb-6">You will need to enter your credentials to access your trading terminals and wallet.</p>
-
+            <h3 className="font-black text-lg text-gray-900 mb-2">
+              Sign Out of Goaling?
+            </h3>
+            <p className="text-xs text-gray-400 mb-6">
+              You will need to enter your credentials to access your trading
+              terminals and wallet.
+            </p>
             <div className="flex gap-3">
               <button
+                type="button"
                 onClick={() => setIsSignOutModalOpen(false)}
-                className="flex-1 py-3 rounded-xl bg-[#03045E]/70 hover:bg-[#0077B6]/40 text-[#CAF0F8] font-bold text-xs transition"
+                className="flex-1 py-3 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs transition"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleLogout}
-                className="flex-1 py-3 rounded-xl bg-red-500 hover:bg-red-600 text-white font-bold text-xs transition shadow-lg shadow-red-500/20"
+                className="flex-1 py-3 rounded-xl bg-red-500 hover:bg-red-600 text-white font-bold text-xs transition"
               >
                 Confirm Sign Out
               </button>
@@ -522,7 +762,6 @@ export default function Profile() {
           </div>
         </div>
       )}
-
     </div>
   );
 }

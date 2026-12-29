@@ -84,3 +84,81 @@ class AccountSecurity(models.Model):
 
     def __str__(self):
         return f"security account={self.account_id} email={self.email_verified} 2fa={self.totp_enabled}"
+
+
+class MemberProfile(models.Model):
+    """Mine/VIP member state for one Goalign account (2026-12-29).
+
+    Holds the referral code/link, the hashed safe (fund) password and
+    the paid-VIP expiry. Admin-granted VIP lives only on
+    GoalignAccount.vip_level with vip_source='' and no expiry, so the
+    expiry job/lazy downgrade never touches it. db_constraint=False
+    like AccountSecurity because GoalignAccount is unmanaged.
+    """
+
+    account = models.OneToOneField(
+        GoalignAccount,
+        on_delete=models.CASCADE,
+        related_name='member_profile',
+        db_constraint=False,
+    )
+    referral_code = models.CharField(max_length=16, unique=True)
+    referred_by = models.ForeignKey(
+        GoalignAccount,
+        on_delete=models.SET_NULL,
+        related_name='referrals',
+        null=True,
+        blank=True,
+        db_constraint=False,
+    )
+    # Django password hash (make_password), never plaintext.
+    safe_password_hash = models.CharField(max_length=255, blank=True, default='')
+    safe_failed_attempts = models.PositiveSmallIntegerField(default=0)
+    safe_locked_until = models.DateTimeField(null=True, blank=True)
+    # 'activation' when vip_level came from a paid VipActivation;
+    # '' for admin-granted / no VIP.
+    vip_source = models.CharField(max_length=20, blank=True, default='')
+    vip_expires_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'member_profiles'
+
+    def __str__(self):
+        return f"member account={self.account_id} code={self.referral_code}"
+
+
+class VipActivation(models.Model):
+    """One paid VIP package activation (price debited in USDT spot)."""
+
+    STATUS_ACTIVE = 'active'
+    STATUS_EXPIRED = 'expired'
+    STATUS_SUPERSEDED = 'superseded'
+
+    account = models.ForeignKey(
+        GoalignAccount,
+        on_delete=models.CASCADE,
+        related_name='vip_activations',
+        db_constraint=False,
+    )
+    level = models.PositiveSmallIntegerField()
+    price_usdt = models.DecimalField(max_digits=30, decimal_places=8)
+    daily_transfer_limit = models.DecimalField(max_digits=30, decimal_places=2)
+    monthly_transfer_limit = models.DecimalField(max_digits=30, decimal_places=2)
+    validity_days = models.PositiveSmallIntegerField()
+    status = models.CharField(max_length=20, default=STATUS_ACTIVE)
+    # Client-supplied, unique per account: a double-tap/retry with the
+    # same key returns the original activation instead of re-charging.
+    idempotency_key = models.CharField(max_length=255)
+    ledger_reference = models.CharField(max_length=255, blank=True, default='')
+    activated_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+
+    class Meta:
+        db_table = 'vip_activations'
+        unique_together = (('account', 'idempotency_key'),)
+        ordering = ('-activated_at', '-id')
+
+    def __str__(self):
+        return f"VIP{self.level} account={self.account_id} {self.status}"

@@ -13,6 +13,12 @@ from apps.authentication.identity import require_own_account
 from apps.authentication.permissions import (
     IsEmailVerified, IsEmailVerifiedForWrite, IsGoalignAdmin,
 )
+from apps.authentication.member import (
+    VIP_PACKAGES, VIP_TAKER_FEES, apply_vip_expiry,
+    check_safe_password, ensure_member_profile, mask_email,
+    vip_status_payload,
+)
+from apps.authentication.models import MemberProfile, VipActivation
 from apps.authentication.services import mock_finance_enabled
 from apps.authentication.verification import step_up_error
 from apps.payments.validation import parse_amount
@@ -32,8 +38,10 @@ from apps.ledger.services import post_ledger_transaction, lock_funds, consume_lo
 from apps.audit.models import AuditLog
 from apps.audit.services import (
     ADMIN_FUND_USER, ADMIN_VIP_CHANGE, KYC_APPLICATION_VIEWED,
-    kyc_action_name, record_admin_action, sanitize_metadata,
+    VIP_PURCHASED, kyc_action_name, record_admin_action,
+    sanitize_metadata,
 )
+from rest_framework.throttling import UserRateThrottle
 from .models import (
     Order, Trade, Position, OptionPosition,
     P2PAd, P2POrder, CopyAllocation, Stake, KYCApplication
@@ -41,7 +49,8 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
-VIP_TAKER_FEES = [Decimal('0.0010'), Decimal('0.0009'), Decimal('0.0008'), Decimal('0.0006'), Decimal('0.0004'), Decimal('0.0002')]
+# VIP_TAKER_FEES (levels 0-8) is defined in apps.authentication.member
+# alongside the V1-V8 packages and imported above.
 
 def get_live_price(symbol):
     """Paper price for a listed pair, or None if the symbol is not
@@ -115,7 +124,7 @@ class TradeOrderView(APIView):
         asset_to_lock = quote_asset if side == 'buy' else base_asset
         lock_amount = (order_amount * order_price) if side == 'buy' else order_amount
 
-        fee_rate = VIP_TAKER_FEES[min(account.vip_level, 5)]
+        fee_rate = VIP_TAKER_FEES[max(0, min(account.vip_level, 8))]
 
         try:
             with transaction.atomic():
@@ -1299,42 +1308,234 @@ class KYCRequestView(APIView):
         return Response({'message': 'KYC submission received and is under review', 'status': 'pending'}, status=status.HTTP_200_OK)
 
 
+class VipPurchaseThrottle(UserRateThrottle):
+    # Reuses the existing per-user credential budget (10/min); safe
+    # password guesses are also lockout-counted per account.
+    scope = 'two_factor'
+
+
 class VIPStatusView(APIView):
+    """GET /api/vip/status/<user_id>: level, fee, packages, limits,
+    expiry, USDT spot balance, safe-password state, referral code
+    and Mine stats. Legacy vip_level/taker_fee_rate fields kept."""
+
     permission_classes = [IsAuthenticated]
 
     def get(self, request, user_id):
         account, error = require_own_account(request, user_id)
         if error:
             return error
-        vip_level = account.vip_level
-        fee_rate = str(VIP_TAKER_FEES[min(vip_level, 5)])
-        return Response({'vip_level': vip_level, 'taker_fee_rate': fee_rate}, status=status.HTTP_200_OK)
+        return Response(vip_status_payload(account),
+                        status=status.HTTP_200_OK)
+
+
+def _activation_payload(activation):
+    return {
+        'id': activation.id,
+        'level': activation.level,
+        'price_usdt': str(activation.price_usdt),
+        'daily_transfer_limit': str(activation.daily_transfer_limit),
+        'monthly_transfer_limit': str(activation.monthly_transfer_limit),
+        'validity_days': activation.validity_days,
+        'status': activation.status,
+        'activated_at': activation.activated_at.isoformat(),
+        'expires_at': activation.expires_at.isoformat(),
+    }
 
 
 class VIPUpgradeView(APIView):
+    """POST /api/vip/upgrade {target_level, safe_password,
+    idempotency_key}. Pays the full package price from the USDT spot
+    balance in one atomic ledger debit, sets the VIP level and expiry
+    (now + validity days). Buying below the current active level is
+    blocked; same/higher replaces the level and resets validity.
+    A retry with the same idempotency key returns the original
+    activation and never charges twice."""
+
     permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
+    throttle_classes = [VipPurchaseThrottle]
 
     def post(self, request):
-        if not mock_finance_enabled():
-            return Response(
-                {'error': 'VIP level is set by the platform, not self-service.'},
-                status=status.HTTP_403_FORBIDDEN,
-            )
         user_id = request.data.get('user_id') or request.data.get('userId')
-        try:
-            target_level = int(request.data.get('target_level', 1))
-        except (TypeError, ValueError):
-            return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
-        if not 0 <= target_level <= 5:
-            return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
-
         account, error = require_own_account(request, user_id)
         if error:
             return error
+        try:
+            target_level = int(request.data.get(
+                'target_level', request.data.get('level')))
+        except (TypeError, ValueError):
+            return Response({'error': 'Choose a VIP package.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if target_level not in VIP_PACKAGES:
+            return Response({'error': 'Choose a VIP package from V1 to V8.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        idempotency_key = str(
+            request.data.get('idempotency_key')
+            or request.data.get('idempotencyKey') or '').strip()
+        if not idempotency_key or len(idempotency_key) > 255:
+            return Response(
+                {'error': 'Missing idempotency key. Reload and try again.'},
+                status=status.HTTP_400_BAD_REQUEST)
 
-        account.vip_level = target_level
-        account.save(update_fields=['vip_level', 'updated_at'])
-        return Response({'message': f'Upgraded to VIP Level {account.vip_level}', 'vip_level': account.vip_level}, status=status.HTTP_200_OK)
+        account = apply_vip_expiry(account)
+        profile = ensure_member_profile(account)
+
+        existing = VipActivation.objects.filter(
+            account=account, idempotency_key=idempotency_key).first()
+        if existing is not None:
+            if existing.level != target_level:
+                return Response(
+                    {'error': 'This purchase key was already used for a '
+                              'different package.'},
+                    status=status.HTTP_409_CONFLICT)
+            return Response({
+                'message': f'VIP{existing.level} is already active.',
+                'already_processed': True,
+                'activation': _activation_payload(existing),
+                **vip_status_payload(account),
+            }, status=status.HTTP_200_OK)
+
+        current_level = max(0, min(int(account.vip_level or 0), 8))
+        if target_level < current_level:
+            return Response(
+                {'error': f'You already have VIP{current_level}. '
+                          'A lower package cannot replace it while it '
+                          'is active.'},
+                status=status.HTTP_400_BAD_REQUEST)
+
+        ok, code = check_safe_password(
+            profile, request.data.get('safe_password'))
+        if not ok:
+            messages = {
+                'not_set': 'Set your safe password in Profile security '
+                           'before buying VIP.',
+                'locked': 'Too many wrong safe password attempts. '
+                          'Try again in 15 minutes.',
+                'invalid': 'Safe password is incorrect. Nothing was charged.',
+            }
+            return Response(
+                {'error': messages[code], 'code': f'safe_password_{code}'},
+                status=status.HTTP_403_FORBIDDEN)
+
+        price, daily, monthly, validity = VIP_PACKAGES[target_level]
+        now = timezone.now()
+        expires_at = now + timedelta(days=validity)
+        reference = f'VIP_PURCHASE_{account.id}_{idempotency_key}'[:255]
+        try:
+            with transaction.atomic():
+                # Re-check inside the transaction: a concurrent retry
+                # with the same key must not debit twice. The unique
+                # (account, idempotency_key) constraint is the backstop.
+                existing = (VipActivation.objects.select_for_update()
+                            .filter(account=account,
+                                    idempotency_key=idempotency_key)
+                            .first())
+                if existing is not None:
+                    return Response({
+                        'message': f'VIP{existing.level} is already active.',
+                        'already_processed': True,
+                        'activation': _activation_payload(existing),
+                        **vip_status_payload(account),
+                    }, status=status.HTTP_200_OK)
+                post_ledger_transaction(
+                    reference_id=reference,
+                    transaction_type='VIP_PURCHASE',
+                    description=f'VIP{target_level} package ({validity} days)',
+                    entries=[
+                        {'user': account, 'account_type': 'spot',
+                         'asset': 'USDT', 'direction': 'debit',
+                         'amount': price},
+                        {'user': None, 'account_type': 'system_vip',
+                         'asset': 'USDT', 'direction': 'credit',
+                         'amount': price},
+                    ],
+                )
+                VipActivation.objects.filter(
+                    account=account,
+                    status=VipActivation.STATUS_ACTIVE).update(
+                        status=VipActivation.STATUS_SUPERSEDED)
+                activation = VipActivation.objects.create(
+                    account=account,
+                    level=target_level,
+                    price_usdt=price,
+                    daily_transfer_limit=daily,
+                    monthly_transfer_limit=monthly,
+                    validity_days=validity,
+                    status=VipActivation.STATUS_ACTIVE,
+                    idempotency_key=idempotency_key,
+                    ledger_reference=reference,
+                    expires_at=expires_at,
+                )
+                account.vip_level = target_level
+                account.save(update_fields=['vip_level', 'updated_at'])
+                profile.vip_source = 'activation'
+                profile.vip_expires_at = expires_at
+                profile.save(update_fields=[
+                    'vip_source', 'vip_expires_at', 'updated_at'])
+                record_admin_action(
+                    request, VIP_PURCHASED, 'GoalignAccount',
+                    str(account.id), target_account=account,
+                    metadata={
+                        'level': target_level,
+                        'price_usdt': str(price),
+                        'validity_days': validity,
+                        'expires_at': expires_at.isoformat(),
+                        'ledger_reference': reference,
+                    },
+                )
+        except InsufficientFunds:
+            return Response(
+                {'error': f'Insufficient USDT spot balance. VIP'
+                          f'{target_level} costs {price} USDT. '
+                          'Recharge your wallet first. Nothing was charged.',
+                 'code': 'insufficient_usdt'},
+                status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            'message': f'VIP{target_level} activated until '
+                       f'{expires_at.date().isoformat()}.',
+            'activation': _activation_payload(activation),
+            **vip_status_payload(account),
+        }, status=status.HTTP_200_OK)
+
+
+class VIPRecordsView(APIView):
+    """GET /api/vip/records: own activation history, newest first."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        account, error = require_own_account(request)
+        if error:
+            return error
+        account = apply_vip_expiry(account)
+        records = VipActivation.objects.filter(account=account)[:100]
+        return Response({
+            'records': [_activation_payload(r) for r in records],
+        }, status=status.HTTP_200_OK)
+
+
+class VIPTeamView(APIView):
+    """GET /api/vip/team: accounts that registered with my code."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        account, error = require_own_account(request)
+        if error:
+            return error
+        profile = ensure_member_profile(account)
+        members = (MemberProfile.objects.select_related('account')
+                   .filter(referred_by=account)
+                   .order_by('-created_at')[:200])
+        return Response({
+            'referral_code': profile.referral_code,
+            'team': [{
+                'display_name': m.account.display_name or 'Member',
+                'email_masked': mask_email(m.account.email),
+                'vip_level': max(0, min(int(m.account.vip_level or 0), 8)),
+                'joined_at': m.created_at.isoformat(),
+            } for m in members],
+        }, status=status.HTTP_200_OK)
 
 
 # ==============================================================================
@@ -1625,12 +1826,24 @@ class AdminUserUpdateView(APIView):
                 vip_level = int(raw_level)
             except (TypeError, ValueError):
                 return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
-            if not 0 <= vip_level <= 5:
+            if not 0 <= vip_level <= 8:
                 return Response({'error': 'Invalid VIP level'}, status=status.HTTP_400_BAD_REQUEST)
             previous_level = account.vip_level
             with transaction.atomic():
                 account.vip_level = vip_level
                 account.save(update_fields=['vip_level', 'updated_at'])
+                # Admin-granted VIP has no expiry: clear any paid
+                # activation state so expiry never downgrades it.
+                member = ensure_member_profile(account)
+                if member.vip_source or member.vip_expires_at:
+                    VipActivation.objects.filter(
+                        account=account,
+                        status=VipActivation.STATUS_ACTIVE).update(
+                            status=VipActivation.STATUS_SUPERSEDED)
+                    member.vip_source = ''
+                    member.vip_expires_at = None
+                    member.save(update_fields=[
+                        'vip_source', 'vip_expires_at', 'updated_at'])
                 record_admin_action(
                     request, ADMIN_VIP_CHANGE, 'GoalignAccount',
                     str(account.id), target_account=account,

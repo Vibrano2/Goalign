@@ -27,6 +27,9 @@ from apps.authentication.permissions import is_effective_admin
 from apps.authentication.models import (
     AccountSecurity, GoalignAccount, GoalignProfile,
 )
+from apps.authentication.member import (
+    apply_vip_expiry, ensure_member_profile, find_referrer,
+)
 from apps.authentication.services import ensure_starter_balances
 from apps.authentication.verification import (
     PURPOSE_EMAIL_VERIFY, check_totp, get_security,
@@ -54,8 +57,13 @@ class RefreshRateThrottle(AnonRateThrottle):
 
 
 def _account_payload(account, user=None):
+    account = apply_vip_expiry(account)
     sec = get_security(account)
+    member = ensure_member_profile(account)
     return {
+        'referral_code': member.referral_code,
+        'vip_expires_at': (member.vip_expires_at.isoformat()
+                           if member.vip_expires_at else None),
         'email_verified': bool(sec and sec.email_verified),
         'id': account.id,
         'legacy_uid': account.legacy_uid,
@@ -101,6 +109,7 @@ def _ensure_account(user):
             kyc_status='unverified',
         )
         ensure_starter_balances(account.id)
+    ensure_member_profile(account)
     if profile is None:
         GoalignProfile.objects.create(user=user, account=account)
     elif not profile.account_id:
@@ -149,6 +158,17 @@ class RegisterView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        referral_code = str(
+            request.data.get('referral_code')
+            or request.data.get('referralCode') or '').strip()
+        referrer = find_referrer(referral_code) if referral_code else None
+        if referral_code and referrer is None:
+            return Response(
+                {'error': 'That referral code was not found. '
+                          'Check it or leave it blank.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         if (
             User.objects.filter(email__iexact=email).exists()
             or GoalignAccount.objects.filter(email__iexact=email).exists()
@@ -172,6 +192,7 @@ class RegisterView(APIView):
                     kyc_status='unverified',
                 )
                 GoalignProfile.objects.create(user=user, account=account)
+                ensure_member_profile(account, referred_by=referrer)
                 ensure_starter_balances(account.id)
         except IntegrityError:
             return Response(

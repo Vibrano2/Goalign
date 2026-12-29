@@ -55,10 +55,12 @@ const useAuthStore = create((set) => ({
     set({ user: normalizeUser(data.user), loading: false });
     return data;
   },
-  register: async (email, password, displayName) => {
+  register: async (email, password, displayName, referralCode) => {
+    const body = { email, password, display_name: displayName };
+    if (referralCode) body.referral_code = referralCode;
     const data = await authRequest(
       '/api/auth/register',
-      { email, password, display_name: displayName },
+      body,
       'Failed to create an account'
     );
     setTokens(data);

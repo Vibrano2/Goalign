@@ -10,7 +10,7 @@ const BottomNav = () => {
     { name: 'P2P', path: '/p2p', icon: ArrowLeftRight },
     { name: 'VIP', path: '/vip', icon: Star },
     { name: 'Wallet', path: '/wallet', icon: PieChart },
-    { name: 'Profile', path: '/profile', icon: User },
+    { name: 'Mine', path: '/profile', icon: User },
   ];
 
   const isActive = (path) => location.pathname === path ? 'text-accent' : 'text-gray-400 hover:text-white';

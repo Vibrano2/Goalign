@@ -330,8 +330,8 @@ const Home = () => {
           <span className="min-w-0">
             <span className="block font-bold truncate">VIP fee tiers</span>
             <span className="block text-xs sm:text-sm text-blue-100">
-              Taker fees from 0.10% down to 0.02% by VIP level. Levels are
-              set by the platform — see how it works.
+              Taker fees from 0.10% down to 0.02% by VIP level. Activate
+              a V1 to V8 package from your USDT balance.
             </span>
           </span>
         </button>

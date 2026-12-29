@@ -11,6 +11,7 @@ from .verification_views import (
     ChangePasswordView,
     ForgotPasswordView,
     ResetPasswordView,
+    SafePasswordView,
     SecurityStatusView,
     SendEmailOtpView,
     TwoFactorDisableView,
@@ -50,4 +51,6 @@ urlpatterns = [
     path('password/reset/', ResetPasswordView.as_view(), name='auth_password_reset_slash'),
     path('password/change', ChangePasswordView.as_view(), name='auth_password_change'),
     path('password/change/', ChangePasswordView.as_view(), name='auth_password_change_slash'),
+    path('safe-password', SafePasswordView.as_view(), name='auth_safe_password'),
+    path('safe-password/', SafePasswordView.as_view(), name='auth_safe_password_slash'),
 ]

@@ -9,7 +9,7 @@ from .views import (
     EarnSubscribeView, EarnSubscriptionsView, EarnRedeemView,
     InvestQuantifyPlansView, InvestQuantifyBuyView, InvestPledgesView, InvestPledgeView, InvestRedeemView,
     KYCStatusView, KYCRequestView,
-    VIPStatusView, VIPUpgradeView,
+    VIPStatusView, VIPUpgradeView, VIPRecordsView, VIPTeamView,
     AdminStatsView,
     AdminUsersView,
     AdminKycApplicationView, AdminWithdrawalsView, AdminWithdrawalActionView, AdminFundUserView, AdminUserUpdateView,
@@ -96,6 +96,10 @@ urlpatterns = [
     path('vip/status/<str:user_id>/', VIPStatusView.as_view(), name='vip_status_slash'),
     path('vip/upgrade', VIPUpgradeView.as_view(), name='vip_upgrade'),
     path('vip/upgrade/', VIPUpgradeView.as_view(), name='vip_upgrade_slash'),
+    path('vip/records', VIPRecordsView.as_view(), name='vip_records'),
+    path('vip/records/', VIPRecordsView.as_view(), name='vip_records_slash'),
+    path('vip/team', VIPTeamView.as_view(), name='vip_team'),
+    path('vip/team/', VIPTeamView.as_view(), name='vip_team_slash'),
 
     # Admin Backoffice
     path('admin/stats', AdminStatsView.as_view(), name='admin_stats'),
