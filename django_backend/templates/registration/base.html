@@ -1,0 +1,95 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}Password Reset{% endblock %} | Goaling Super Admin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --primary-blue: #0077B6;
+      --accent-cyan: #00B4D8;
+      --accent-light: #90E0EF;
+      --bg-page: #020320;
+      --bg-card: #070B38;
+      --border-color: #15226E;
+      --text-main: #FFFFFF;
+      --text-muted: #94A3B8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: radial-gradient(circle at 50% 20%, #07154D 0%, #020320 80%);
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      max-width: 440px;
+      width: 100%;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 16px;
+      padding: 36px 32px;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.6), 0 0 40px rgba(0, 180, 216, 0.08);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+    .brand-logo { height: 48px; width: auto; max-width: 200px; object-fit: contain; margin-bottom: 12px; }
+    .brand-badge {
+      font-size: 11px; font-weight: 800; letter-spacing: 0.8px;
+      background: linear-gradient(135deg, var(--accent-cyan) 0%, var(--primary-blue) 100%);
+      color: #FFFFFF; padding: 3px 10px; border-radius: 9999px;
+      text-transform: uppercase; margin-bottom: 20px;
+    }
+    h1 { font-size: 20px; font-weight: 700; margin-bottom: 6px; }
+    .subtitle { font-size: 13px; color: var(--text-muted); margin-bottom: 24px; line-height: 1.5; }
+    .error-box {
+      width: 100%; background: rgba(239, 68, 68, 0.15);
+      border: 1px solid rgba(239, 68, 68, 0.35); color: #F87171;
+      border-radius: 8px; padding: 10px 14px; font-size: 12px;
+      font-weight: 600; margin-bottom: 16px; text-align: left;
+    }
+    form { width: 100%; display: flex; flex-direction: column; gap: 16px; text-align: left; }
+    .form-group { display: flex; flex-direction: column; gap: 6px; }
+    .form-group label {
+      font-size: 12px; font-weight: 600; color: var(--accent-light);
+      text-transform: uppercase; letter-spacing: 0.5px;
+    }
+    .form-group input {
+      background: rgba(3, 4, 94, 0.5); border: 1px solid var(--border-color);
+      border-radius: 8px; padding: 12px 14px; color: #FFFFFF;
+      font-size: 14px; font-family: inherit; outline: none;
+    }
+    .form-group input:focus {
+      border-color: var(--accent-cyan);
+      box-shadow: 0 0 0 3px rgba(0, 180, 216, 0.25);
+    }
+    .helptext { font-size: 11px; color: var(--text-muted); line-height: 1.5; }
+    .btn-submit {
+      margin-top: 8px;
+      background: linear-gradient(135deg, var(--primary-blue) 0%, var(--accent-cyan) 100%);
+      color: #FFFFFF; font-weight: 700; font-size: 14px; padding: 12px;
+      border: none; border-radius: 8px; cursor: pointer; font-family: inherit;
+      text-align: center; text-decoration: none; display: block; width: 100%;
+    }
+    .security-notice { margin-top: 24px; font-size: 11px; color: #64748B; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <img src="{% static 'logo.svg' %}" alt="Goaling" class="brand-logo" />
+    <span class="brand-badge">Super Admin Control Center</span>
+    {% block content %}{% endblock %}
+    <div class="security-notice">256-Bit TLS Secured &amp; Immutable Audit Logging</div>
+  </div>
+</body>
+</html>

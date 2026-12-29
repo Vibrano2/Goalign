@@ -375,14 +375,6 @@ const Admin = () => {
             >
               ↻ Refresh
             </button>
-            <a
-              href={`${API_BASE_URL}/admin/`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-5 py-2.5 rounded-lg font-bold text-sm bg-[#10B981] hover:bg-[#059669] text-white shadow flex items-center space-x-2 ml-auto"
-            >
-              <span>Enterprise Super Admin Portal &rarr;</span>
-            </a>
           </div>
         </div>
       </div>
