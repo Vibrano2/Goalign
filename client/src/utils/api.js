@@ -5,7 +5,9 @@
 // relative requests -- it must never silently fall back to some
 // other deployment's backend (audit H10). Local dev (vite on
 // localhost) defaults to the local Django server.
-const configured = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+// Optional chaining keeps this module importable under plain Node
+// (unit tests), where import.meta.env does not exist.
+const configured = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
 export const API_BASE_URL =
   configured ||

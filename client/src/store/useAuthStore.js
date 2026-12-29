@@ -2,8 +2,12 @@ import { create } from 'zustand';
 import { API_BASE_URL } from '../utils/api.js';
 import {
   clearTokens,
+  clearTokensIfMatches,
   getAccessToken,
   getRefreshToken,
+  initAuthSync,
+  isAccessTokenValid,
+  onAuthSessionChange,
   refreshAccessToken,
   setTokens,
 } from '../utils/authTokens.js';
@@ -98,39 +102,104 @@ const useAuthStore = create((set) => ({
 // /api/auth/me with the fresh access token attached by hand. Relying on
 // the interceptor here made every reload/direct load call /me
 // unauthenticated, 401, and delete the refresh token (page-test bug).
-(async () => {
-  if (!getRefreshToken()) {
-    // No stored session: no network calls, protected routes bounce to
-    // /login via the route guard.
+let restorePromise = null;
+
+function restoreSession() {
+  if (restorePromise) return restorePromise;
+  restorePromise = (async () => {
+    // Bounded loop: if another tab rotates/logs in mid-restore, the
+    // stored token changes and we retry once with the newest one
+    // instead of clearing it.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const refreshAtStart = getRefreshToken();
+      if (!refreshAtStart) {
+        // No stored session: no network calls, protected routes
+        // bounce to /login via the route guard.
+        useAuthStore.setState({ user: null, loading: false });
+        return;
+      }
+      try {
+        const accessToken = await refreshAccessToken();
+        if (!accessToken) {
+          // refreshAccessToken clears tokens only when the backend
+          // definitively rejects the still-stored refresh token; on
+          // a network error or rotation race the session survives.
+          if (getRefreshToken() && getRefreshToken() !== refreshAtStart) {
+            continue;
+          }
+          useAuthStore.setState({ user: null, loading: false });
+          return;
+        }
+        // Token as stored after our refresh rotation; a definitive
+        // /me rejection clears only if this is still the stored one.
+        const sessionRefreshToken = getRefreshToken();
+        const res = await fetch(`${API_BASE_URL}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (res.ok) {
+          const account = await res.json();
+          useAuthStore.setState({
+            user: normalizeUser(account),
+            loading: false,
+          });
+          return;
+        }
+        if (res.status === 401 || res.status === 403) {
+          // Only clear if no newer session arrived meanwhile.
+          if (!clearTokensIfMatches(sessionRefreshToken) && getRefreshToken()) {
+            continue;
+          }
+          useAuthStore.setState({ user: null, loading: false });
+          return;
+        }
+        // Transient server error: keep the session tokens, just
+        // render logged-out for this load rather than destroying
+        // the session.
+        useAuthStore.setState({ user: null, loading: false });
+        return;
+      } catch {
+        useAuthStore.setState({ user: null, loading: false });
+        return;
+      }
+    }
+  })().finally(() => {
+    restorePromise = null;
+  });
+  return restorePromise;
+}
+
+restoreSession();
+
+// Cross-tab session sync (same browser): a logout in another tab
+// logs this tab out; a login/rotation in another tab is adopted so
+// this tab never acts on a dead or previous-account session.
+initAuthSync();
+onAuthSessionChange((event) => {
+  if (event.type === 'external-logout') {
     useAuthStore.setState({ user: null, loading: false });
     return;
   }
-  try {
-    const accessToken = await refreshAccessToken();
-    if (!accessToken) {
-      // refreshAccessToken clears tokens only when the backend rejects
-      // the refresh token (expired/invalid/blacklisted); on a network
-      // error the token survives for a later retry.
-      useAuthStore.setState({ user: null, loading: false });
-      return;
-    }
-    const res = await fetch(`${API_BASE_URL}/api/auth/me`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (res.ok) {
-      const account = await res.json();
-      useAuthStore.setState({ user: normalizeUser(account), loading: false });
-    } else if (res.status === 401 || res.status === 403) {
-      clearTokens();
-      useAuthStore.setState({ user: null, loading: false });
-    } else {
-      // Transient server error: keep the session tokens, just render
-      // logged-out for this load rather than destroying the session.
-      useAuthStore.setState({ user: null, loading: false });
-    }
-  } catch {
-    useAuthStore.setState({ user: null, loading: false });
+  if (event.type === 'external-token' && !event.adopted) {
+    // Another tab logged in (or rotated while our access token was
+    // expired): restore against the adopted token.
+    restoreSession();
+    return;
   }
-})();
+  if (event.type === 'adopted-refresh' && useAuthStore.getState().user) {
+    // We refreshed with a token another tab wrote; the account may
+    // have changed. Revalidate identity without clearing anything
+    // on failure.
+    if (!isAccessTokenValid()) return;
+    fetch(`${API_BASE_URL}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${getAccessToken()}` },
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const account = await res.json();
+        useAuthStore.setState({ user: normalizeUser(account) });
+      })
+      .catch(() => {});
+  }
+});
 
 export default useAuthStore;
