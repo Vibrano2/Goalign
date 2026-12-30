@@ -22,6 +22,9 @@ import {
   toggleWatchlistCoin,
 } from '../services/marketService';
 import { AVAILABLE_SYMBOLS } from '../utils/symbols';
+import HomeWidgets from '../components/HomeWidgets';
+import CurrencySelector from '../components/CurrencySelector';
+import { formatFiat, fxLabel, useDisplayCurrency } from '../utils/fiat';
 
 const TABS = ['Favorites', 'Spot', 'Futures'];
 
@@ -95,6 +98,11 @@ const Home = () => {
   const [marketError, setMarketError] = useState(null);
   const [hideBalances, setHideBalances] = useState(false);
   const [favorites, setFavorites] = useState(() => getSavedWatchlist());
+  // Display-only fiat equivalents (reference rates, never balances).
+  const { currency, setCurrency, fx, rates, fxError } =
+    useDisplayCurrency();
+  const fiatEquivalent = (usd) =>
+    currency !== 'USD' ? formatFiat(usd, currency, rates) : null;
 
   // Same shared balance calculation as Wallet/Profile. Never hardcoded.
   const {
@@ -226,6 +234,12 @@ const Home = () => {
                   {hideBalances ? <EyeOff size={17} /> : <Eye size={17} />}
                 </button>
               )}
+              <CurrencySelector
+                currency={currency}
+                onChange={setCurrency}
+                tone="dark"
+                className="ml-auto shrink-0"
+              />
             </div>
 
             {!user ? (
@@ -281,6 +295,24 @@ const Home = () => {
                       ? 'Balances hidden'
                       : `Spot ${formatUSD(valuation?.spotTotalUSD)} · Futures ${formatUSD(valuation?.futuresTotalUSD)} · Earn ${formatUSD(valuation?.earnTotalUSD)}`}
                   </div>
+                  {currency !== 'USD' &&
+                    (fiatEquivalent(valuation?.totalUSD) ? (
+                      <div className="mt-1 min-w-0">
+                        <span className="text-base sm:text-lg font-bold text-white">
+                          ≈{' '}
+                          {hideBalances
+                            ? '••••••'
+                            : fiatEquivalent(valuation?.totalUSD)}
+                        </span>
+                        <span className="block text-[11px] text-palette-300">
+                          {fxLabel(fx)}. Display only.
+                        </span>
+                      </div>
+                    ) : fxError ? (
+                      <div className="text-xs text-palette-300 mt-1">
+                        Reference rate unavailable right now.
+                      </div>
+                    ) : null)}
                   {priceError && (
                     <div className="text-xs text-amber-200 mt-1">
                       Live prices unavailable — total may be incomplete.
@@ -340,6 +372,13 @@ const Home = () => {
           Nothing here is financial advice or a promise of returns.
         </p>
 
+        {/* Fear & Greed, top movers from listed markets, global stats */}
+        <HomeWidgets
+          coins={coins}
+          marketLoading={marketLoading}
+          onSelectCoin={openSpot}
+        />
+
         {/* 2x2 market cards (4 across on desktop) */}
         <h2 className="text-lg sm:text-2xl font-bold mt-7 mb-3 flex items-center gap-2">
           <TrendingUp size={20} className="text-secondary" aria-hidden="true" />
@@ -393,6 +432,11 @@ const Home = () => {
                   <span className="block mt-2 font-bold truncate">
                     {formatPrice(coin.current_price)}
                   </span>
+                  {fiatEquivalent(coin.current_price) && (
+                    <span className="block text-xs text-secondary truncate">
+                      ≈ {fiatEquivalent(coin.current_price)}
+                    </span>
+                  )}
                   <span className="block mt-1">
                     <Sparkline
                       data={coin.sparkline_in_7d?.price || []}
@@ -507,6 +551,11 @@ const Home = () => {
                         <span className="block font-semibold">
                           {formatPrice(coin.current_price)}
                         </span>
+                        {fiatEquivalent(coin.current_price) && (
+                          <span className="block text-xs text-secondary">
+                            ≈ {fiatEquivalent(coin.current_price)}
+                          </span>
+                        )}
                         <span
                           className={`block text-xs font-semibold ${positive ? 'text-green-600' : 'text-red-500'}`}
                         >

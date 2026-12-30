@@ -23,6 +23,8 @@ import {
   formatPrice,
   formatUSD,
 } from '../utils/balances';
+import CurrencySelector from '../components/CurrencySelector';
+import { formatFiat, fxLabel, useDisplayCurrency } from '../utils/fiat';
 
 const MAIN_TABS = ['Overview', 'Spot', 'Futures', 'Earn'];
 const UNITS = ['USD', 'USDT', 'BTC'];
@@ -80,6 +82,14 @@ const Wallet = () => {
   // amounts from /api/wallet/balances, live CoinGecko prices.
   const { balances, priceMap, valuation, isLoading, error, priceError, reload } =
     useWalletBalances(user);
+
+  // Display-only fiat equivalent of the USD total (reference rate).
+  const { currency, setCurrency, fx, rates, fxError } =
+    useDisplayCurrency();
+  const totalFiatEquivalent =
+    currency !== 'USD'
+      ? formatFiat(valuation?.totalUSD, currency, rates)
+      : null;
 
   const fetchWithdrawals = async () => {
     if (!user) return;
@@ -381,11 +391,29 @@ const Wallet = () => {
             <span className="truncate">Total Balance</span>
             {eyeButton}
           </h3>
-          {unitSwitcher}
+          <div className="flex flex-wrap items-center justify-end gap-2 min-w-0">
+            <CurrencySelector currency={currency} onChange={setCurrency} />
+            {unitSwitcher}
+          </div>
         </div>
         <div className="text-3xl sm:text-4xl font-bold text-primary mt-2 break-words">
           {headline(valuation?.totalUSD)}
         </div>
+        {currency !== 'USD' &&
+          (totalFiatEquivalent ? (
+            <div className="mt-1 min-w-0">
+              <span className="text-base sm:text-lg font-bold text-primary">
+                ≈ {masked(totalFiatEquivalent)}
+              </span>
+              <span className="block text-[11px] text-secondary">
+                {fxLabel(fx)}. Display only.
+              </span>
+            </div>
+          ) : fxError ? (
+            <div className="text-xs text-secondary mt-1">
+              Reference rate unavailable right now.
+            </div>
+          ) : null)}
         <div className="text-secondary mt-1 text-sm">
           Spot value (est.) {masked(formatUSD(valuation?.spotTotalUSD))}
         </div>

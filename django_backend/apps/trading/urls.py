@@ -1,5 +1,6 @@
 from django.urls import path
 from .market import MarketKlineView
+from .widgets import MarketFxView, MarketWidgetsView
 from .views import (
     TradeOrderView, TradeOrderCancelView,
     FuturesOpenView, FuturesPositionsView, FuturesCloseView,
@@ -20,6 +21,12 @@ urlpatterns = [
     # Public market data (Bybit kline proxy for chart history)
     path('market/kline', MarketKlineView.as_view(), name='market_kline'),
     path('market/kline/', MarketKlineView.as_view(), name='market_kline_slash'),
+    # Public home-page widgets (FX reference rates, Fear & Greed,
+    # CoinMarketCap global stats when CMC_API_KEY is configured)
+    path('market/fx', MarketFxView.as_view(), name='market_fx'),
+    path('market/fx/', MarketFxView.as_view(), name='market_fx_slash'),
+    path('market/widgets', MarketWidgetsView.as_view(), name='market_widgets'),
+    path('market/widgets/', MarketWidgetsView.as_view(), name='market_widgets_slash'),
 
     # Spot Trading
     path('trade/order', TradeOrderView.as_view(), name='trade_order'),
