@@ -118,6 +118,47 @@ function StatCell({ children }) {
   );
 }
 
+function MobileSide({ title, contract, titleClassName, quoteClassName }) {
+  const rows = [
+    ['Mark', formatUsd(contract?.mark), 'font-black text-white'],
+    ['Bid', formatUsd(contract?.bid), quoteClassName],
+    ['Ask', formatUsd(contract?.ask), quoteClassName],
+    ['IV', formatIv(contract?.iv), 'text-slate-300'],
+    ['OI', formatOpenInterest(contract?.open_interest), 'text-slate-300'],
+  ];
+  return (
+    <div className="rounded-xl border border-slate-800 bg-[#0D152D] p-3">
+      <p className={`text-[11px] font-black uppercase tracking-wider ${titleClassName}`}>{title}</p>
+      <dl className="mt-2 space-y-1.5">
+        {rows.map(([label, value, valueClassName]) => (
+          <div key={label} className="flex items-baseline justify-between gap-2">
+            <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              {label}
+            </dt>
+            <dd className={`whitespace-nowrap font-mono text-xs font-semibold ${valueClassName}`}>
+              {value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+async function fetchChain(symbol, signal) {
+  const res = await fetch(`${API_BASE_URL}/api/options/chain/${symbol}`, { signal });
+  const payload = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(
+      payload?.error ||
+        (res.status === 503
+          ? 'Options market data is unavailable right now. Please try again shortly.'
+          : 'Could not load the options chain. Please try again.')
+    );
+  }
+  return payload;
+}
+
 export default function Options() {
   const [symbol, setSymbol] = useState('BTCUSDT');
   const [data, setData] = useState(null);
@@ -125,48 +166,65 @@ export default function Options() {
   const [isFetching, setIsFetching] = useState(true);
   const [selectedExpiry, setSelectedExpiry] = useState(null);
   const abortRef = useRef(null);
-
-  const load = useCallback(() => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    return fetch(`${API_BASE_URL}/api/options/chain/${symbol}`, {
-      signal: controller.signal,
-    })
-      .then((res) =>
-        res
-          .json()
-          .catch(() => null)
-          .then((payload) => {
-            if (!res.ok) {
-              throw new Error(
-                payload?.error ||
-                  (res.status === 503
-                    ? 'Options market data is unavailable right now. Please try again shortly.'
-                    : 'Could not load the options chain. Please try again.')
-              );
-            }
-            return payload;
-          })
-      )
-      .then((payload) => {
-        setData(payload);
-        setError(null);
-      })
-      .catch((err) => {
-        if (err?.name === 'AbortError') return;
-        setError(
-          err instanceof TypeError
-            ? 'Could not reach the market data service. Check your connection and try again.'
-            : err.message || 'Could not load the options chain. Please try again.'
-        );
-      })
-      .finally(() => {
-        if (abortRef.current === controller) {
-          setIsFetching(false);
-        }
-      });
+  const cacheRef = useRef(new Map());
+  const symbolRef = useRef(symbol);
+  useEffect(() => {
+    symbolRef.current = symbol;
   }, [symbol]);
+
+  // Prefetch the other underlying in the background so switching BTC/ETH
+  // is instant. The server caches each chain for 45s, so a prefetched
+  // copy younger than that is reused without another provider call.
+  const prefetchOther = useCallback((currentSymbol) => {
+    const other = SYMBOLS.find((item) => item.value !== currentSymbol)?.value;
+    if (!other) return;
+    const cached = cacheRef.current.get(other);
+    if (cached && Date.now() - cached.at < 40000) return;
+    fetchChain(other)
+      .then((payload) => cacheRef.current.set(other, { payload, at: Date.now() }))
+      .catch(() => {});
+  }, []);
+
+  const load = useCallback(
+    (force = false) => {
+      const cached = cacheRef.current.get(symbol);
+      if (cached && !force) {
+        setData(cached.payload);
+        setError(null);
+        if (Date.now() - cached.at < 40000) {
+          setIsFetching(false);
+          prefetchOther(symbol);
+          return Promise.resolve();
+        }
+      }
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      return fetchChain(symbol, controller.signal)
+        .then((payload) => {
+          cacheRef.current.set(symbol, { payload, at: Date.now() });
+          if (symbolRef.current === symbol) {
+            setData(payload);
+            setError(null);
+          }
+          prefetchOther(symbol);
+        })
+        .catch((err) => {
+          if (err?.name === 'AbortError' || symbolRef.current !== symbol) return;
+          setError(
+            err instanceof TypeError
+              ? 'Could not reach the market data service. Check your connection and try again.'
+              : err.message || 'Could not load the options chain. Please try again.'
+          );
+        })
+        .finally(() => {
+          if (abortRef.current === controller) {
+            setIsFetching(false);
+          }
+        });
+    },
+    [symbol, prefetchOther]
+  );
 
   useEffect(() => {
     load();
@@ -175,17 +233,18 @@ export default function Options() {
 
   const handleSymbolChange = (nextSymbol) => {
     if (nextSymbol === symbol) return;
+    const cached = cacheRef.current.get(nextSymbol);
     setSymbol(nextSymbol);
-    setData(null);
+    setData(cached?.payload ?? null);
     setError(null);
     setSelectedExpiry(null);
-    setIsFetching(true);
+    setIsFetching(!cached);
   };
 
   const handleRefresh = () => {
     setError(null);
     setIsFetching(true);
-    load();
+    load(true);
   };
 
   const expiries = useMemo(() => {
@@ -381,7 +440,48 @@ export default function Options() {
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            <div className="divide-y divide-slate-800/60 md:hidden">
+              {rows.map((row) => {
+                const isAtm = row.strike === atmStrike;
+                return (
+                  <article
+                    key={`${row.expiry}-${row.strike}`}
+                    className={`p-3 ${isAtm ? 'bg-[#00B4D8]/10' : ''}`}
+                  >
+                    <div className="flex items-center justify-between gap-3 px-1">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                        Strike
+                      </span>
+                      <span className="flex items-center gap-2 font-mono text-base font-black text-white">
+                        {formatStrike(row.strike)}
+                        {isAtm && (
+                          <span className="rounded bg-[#00B4D8] px-1.5 py-0.5 text-[9px] font-black tracking-wider text-slate-950">
+                            ATM
+                          </span>
+                        )}
+                      </span>
+                      <span className="w-10" aria-hidden="true" />
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <MobileSide
+                        title="Calls"
+                        contract={row.call}
+                        titleClassName="text-emerald-400"
+                        quoteClassName="text-emerald-400"
+                      />
+                      <MobileSide
+                        title="Puts"
+                        contract={row.put}
+                        titleClassName="text-red-400"
+                        quoteClassName="text-red-400"
+                      />
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full min-w-[920px] border-separate border-spacing-0 text-xs">
                 <caption className="sr-only">
                   {underlying} options chain for expiry {formatExpiry(activeExpiry)}
@@ -456,6 +556,7 @@ export default function Options() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </div>
 
