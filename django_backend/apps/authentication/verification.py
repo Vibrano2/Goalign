@@ -229,23 +229,38 @@ def dummy_otp_work():
     _hash_otp(0, PURPOSE_PASSWORD_RESET, '000000')
 
 
-def issue_and_send_otp(account, purpose):
+def issue_and_send_otp(account, purpose, ip=None):
     """Issue a fresh code for purpose and email it.
 
     Returns True if a code was sent, False if the per-account resend
     cooldown suppressed re-issue (the previously issued code, if any,
     stays valid), or None if email delivery failed (code cleared,
-    retry allowed immediately). The plaintext code never leaves this function except
+    retry allowed immediately). Raises OtpRateLimited when the
+    destination limit (3 per rolling hour across all purposes,
+    accounts and IPs) or the global cap blocks dispatch; the
+    previously issued code, if any, stays valid and no email is
+    sent. The plaintext code never leaves this function except
     in the email itself; it is never returned to API callers.
     """
+    from .otp_rate_limit import CHANNEL_EMAIL, reserve_otp_dispatch
+
     hash_f, expires_f, attempts_f, last_sent_f = _OTP_FIELDS[purpose]
     get_or_create_security(account)
+    # Cooldown peek first: a suppressed resend must not burn
+    # destination quota for an email that never sends.
+    sec_peek = AccountSecurity.objects.get(account=account)
+    last_sent = getattr(sec_peek, last_sent_f)
+    if last_sent and timezone.now() - last_sent < OTP_RESEND_COOLDOWN:
+        return False
+    reservation = reserve_otp_dispatch(
+        CHANNEL_EMAIL, account.email, purpose, ip=ip)
     with transaction.atomic():
         sec = (AccountSecurity.objects.select_for_update()
                .get(account=account))
         now = timezone.now()
         last_sent = getattr(sec, last_sent_f)
         if last_sent and now - last_sent < OTP_RESEND_COOLDOWN:
+            reservation.release()
             return False
         code = f'{secrets.randbelow(1000000):06d}'
         setattr(sec, hash_f, _hash_otp(account.id, purpose, code))
@@ -258,9 +273,11 @@ def issue_and_send_otp(account, purpose):
     html = _otp_html(heading, purpose_line, code, ignore_line)
     if not _send_email(account.email, subject, body.format(code=code),
                        html=html):
-        # Delivery failed: clear the code + cooldown so the user can
-        # retry immediately instead of waiting out the resend window
-        # for a code that never arrived.
+        # Delivery failed: refund the destination quota and clear
+        # the code + cooldown so the user can retry immediately
+        # instead of waiting out the resend window for a code that
+        # never arrived.
+        reservation.release()
         with transaction.atomic():
             sec = (AccountSecurity.objects.select_for_update()
                    .get(account=account))
@@ -337,7 +354,7 @@ def _send_email(recipient, subject, message, html=None):
     except Exception:
         # Delivery failure must not leak account existence via the API
         # response; log it so operators can see broken mail config.
-        logger.exception('Failed to send email to %s (%s)', recipient, subject)
+        logger.exception('Failed to send email (%s)', subject)
         return False
 
 

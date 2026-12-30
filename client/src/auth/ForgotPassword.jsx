@@ -29,7 +29,10 @@ export default function ForgotPassword() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Could not send reset code.');
+        const retry = data.retry_after
+          ? ` Try again in ${Math.ceil(data.retry_after / 60)} minute(s).`
+          : '';
+        setError((data.message || data.error || 'Could not send reset code.') + retry);
       } else {
         setMessage(data.message || 'Reset code sent.');
         setStep(2);

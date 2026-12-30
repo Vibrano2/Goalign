@@ -31,6 +31,7 @@ from apps.authentication.member import (
     apply_vip_expiry, ensure_member_profile, find_referrer,
 )
 from apps.authentication.services import ensure_starter_balances
+from apps.authentication.otp_rate_limit import OtpRateLimited
 from apps.authentication.verification import (
     PURPOSE_EMAIL_VERIFY, check_totp, get_security,
     issue_and_send_otp, username_for_email as _username_for_email,
@@ -204,7 +205,17 @@ class RegisterView(APIView):
         # Mandatory email OTP: send verification code right away. If
         # delivery fails the account still exists; user can resend
         # from the Verify Email screen.
-        sent = issue_and_send_otp(account, PURPOSE_EMAIL_VERIFY)
+        try:
+            sent = issue_and_send_otp(
+                account, PURPOSE_EMAIL_VERIFY,
+                ip=request.META.get('REMOTE_ADDR'))
+        except OtpRateLimited as exc:
+            # Account exists; verification email is destination
+            # limited. Honest flag + retry, resend works after window.
+            sent = False
+            payload['verification_email_error'] = exc.message
+            payload['verification_email_code'] = exc.code
+            payload['verification_email_retry_after'] = exc.retry_after
         payload['verification_email_sent'] = bool(sent)
         if sent is None:
             payload['verification_email_error'] = (

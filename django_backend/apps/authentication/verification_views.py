@@ -10,8 +10,10 @@ import logging
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.views import PasswordResetView
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.http import JsonResponse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -20,8 +22,12 @@ from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .forms import StaffPasswordResetForm
 from .identity import require_own_account
 from .models import AccountSecurity, GoalignAccount, GoalignProfile
+from .otp_rate_limit import (
+    CHANNEL_EMAIL, OtpRateLimited, reserve_otp_dispatch,
+)
 from .verification import (
     PURPOSE_EMAIL_VERIFY,
     PURPOSE_PASSWORD_RESET,
@@ -40,6 +46,20 @@ from .verification import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _client_ip(request):
+    return request.META.get('REMOTE_ADDR')
+
+
+def _rate_limited_response(exc):
+    """Spec 429 shape plus Retry-After header (and error alias the
+    existing frontend reads)."""
+    response = Response(
+        {**exc.as_dict(), 'error': exc.message},
+        status=status.HTTP_429_TOO_MANY_REQUESTS)
+    response['Retry-After'] = str(exc.retry_after)
+    return response
 
 
 class PasswordResetThrottle(AnonRateThrottle):
@@ -106,7 +126,11 @@ class SendEmailOtpView(APIView):
                 'message': 'Email is already verified.',
                 'security': serialize_security(sec, account),
             })
-        result = issue_and_send_otp(account, PURPOSE_EMAIL_VERIFY)
+        try:
+            result = issue_and_send_otp(
+                account, PURPOSE_EMAIL_VERIFY, ip=_client_ip(request))
+        except OtpRateLimited as exc:
+            return _rate_limited_response(exc)
         if result is None:
             return Response(
                 {'error': 'We could not send the verification email. '
@@ -356,9 +380,25 @@ class ForgotPasswordView(APIView):
         if email and '@' in email:
             account = GoalignAccount.objects.filter(
                 email__iexact=email).first()
-        if account:
-            issue_and_send_otp(account, PURPOSE_PASSWORD_RESET)
-        else:
+        try:
+            if account:
+                issue_and_send_otp(
+                    account, PURPOSE_PASSWORD_RESET,
+                    ip=_client_ip(request))
+            elif email and '@' in email:
+                # Reserve against the destination even when no account
+                # exists, so the 429 behaviour is identical either
+                # way and cannot enumerate accounts. Invalid formats
+                # raise ValidationError and fall through generic.
+                reserve_otp_dispatch(
+                    CHANNEL_EMAIL, email, PURPOSE_PASSWORD_RESET,
+                    ip=_client_ip(request))
+                dummy_otp_work()
+            else:
+                dummy_otp_work()
+        except OtpRateLimited as exc:
+            return _rate_limited_response(exc)
+        except ValidationError:
             dummy_otp_work()
         return Response({'message': _FORGOT_MESSAGE})
 
@@ -539,3 +579,33 @@ class SafePasswordView(APIView):
             'message': 'Safe password saved.',
             'has_safe_password': True,
         })
+
+
+class StaffPasswordResetView(PasswordResetView):
+    """Superadmin reset-by-email, destination rate limited.
+
+    Shares the admin@goaling.us mailbox limit with every other OTP
+    dispatch to that address (3 per rolling hour): reset-link spam
+    cannot bypass the destination boundary, and a legitimate reset
+    under the limit works as before. Reservation happens before the
+    form sends anything, whether or not a staff account matches, so
+    the 429 behaviour does not enumerate staff emails.
+    """
+
+    form_class = StaffPasswordResetForm
+
+    def form_valid(self, form):
+        try:
+            reservation = reserve_otp_dispatch(
+                CHANNEL_EMAIL, form.cleaned_data['email'],
+                'staff_password_reset', ip=_client_ip(self.request))
+        except OtpRateLimited as exc:
+            response = JsonResponse(
+                {**exc.as_dict(), 'error': exc.message}, status=429)
+            response['Retry-After'] = str(exc.retry_after)
+            return response
+        try:
+            return super().form_valid(form)
+        except Exception:
+            reservation.release()
+            raise

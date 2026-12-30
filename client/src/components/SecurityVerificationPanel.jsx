@@ -51,7 +51,10 @@ export default function SecurityVerificationPanel({ dark = true }) {
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Could not send verification code.');
+        const retry = data.retry_after
+          ? ` Try again in ${Math.ceil(data.retry_after / 60)} minute(s).`
+          : '';
+        setError((data.message || data.error || 'Could not send verification code.') + retry);
       } else {
         setOtpSentMsg(data.message || 'Verification code sent.');
       }

@@ -162,3 +162,33 @@ class VipActivation(models.Model):
 
     def __str__(self):
         return f"VIP{self.level} account={self.account_id} {self.status}"
+
+
+class OtpDispatchEvent(models.Model):
+    """One reserved OTP/code dispatch to a destination (2026-12-30).
+
+    Destination rate limiting: max 3 dispatches per normalized
+    destination (email, or phone E.164 when SMS exists) per rolling
+    60 minutes across all purposes/accounts/IPs, enforced in
+    otp_rate_limit.reserve_otp_dispatch under Postgres advisory
+    locks. Only HMAC hashes of destination/IP are stored; rows older
+    than the window are deleted opportunistically on the next
+    reservation for that destination.
+    """
+
+    channel = models.CharField(max_length=16)
+    purpose = models.CharField(max_length=32)
+    identifier_hash = models.CharField(max_length=64)
+    ip_hash = models.CharField(max_length=64, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'otp_dispatch_events'
+        indexes = [
+            models.Index(
+                fields=['identifier_hash', 'created_at'],
+                name='otp_dispatch_ident_created_idx'),
+        ]
+
+    def __str__(self):
+        return f"otp {self.channel} {self.purpose} {self.created_at:%Y-%m-%d %H:%M}"

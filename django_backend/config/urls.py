@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import path, include, reverse_lazy
 from django.http import JsonResponse
-from apps.authentication.forms import StaffPasswordResetForm
+from apps.authentication.verification_views import StaffPasswordResetView
 from config.admin_site import super_admin_site
 
 def health_check(request):
@@ -24,8 +24,7 @@ urlpatterns = [
     # here with the standard auth view names the reset email reverses.
     path(
         'accounts/password-reset/',
-        auth_views.PasswordResetView.as_view(
-            form_class=StaffPasswordResetForm,
+        StaffPasswordResetView.as_view(
             template_name='registration/password_reset_form.html',
             email_template_name='registration/password_reset_email.html',
             subject_template_name='registration/password_reset_subject.txt',

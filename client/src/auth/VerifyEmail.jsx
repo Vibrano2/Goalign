@@ -64,8 +64,11 @@ const VerifyEmail = () => {
     try {
       const { res, data } = await call('/api/auth/email/send-otp');
       if (res.status === 429) {
-        setCooldown(60);
-        setError(data.error || 'A code was sent recently. Wait a minute.');
+        setCooldown(data.retry_after || 60);
+        const retry = data.retry_after
+          ? ` Try again in ${Math.ceil(data.retry_after / 60)} minute(s).`
+          : '';
+        setError((data.message || data.error || 'A code was sent recently. Wait a minute.') + retry);
         return;
       }
       if (!res.ok) {
