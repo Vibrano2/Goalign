@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import useAuthStore from '../store/useAuthStore';
 import { hasStoredToken, resolveAuthHeaderState } from '../utils/authTokens.js';
@@ -116,11 +116,26 @@ const Navigation = () => {
       {isMobileMenuOpen && (
         <div className="lg:hidden bg-primary border-t border-gray-700">
           <div className="px-2 pt-2 pb-3 space-y-1 sm:px-3 flex flex-col">
-            <Link to="/" className={`px-3 py-2 rounded-md text-base font-medium ${location.pathname === '/' ? 'text-accent' : 'text-white'}`} onClick={() => setIsMobileMenuOpen(false)}>Markets</Link>
-            <Link to="/trade" className={`px-3 py-2 rounded-md text-base font-medium ${location.pathname === '/trade' ? 'text-accent' : 'text-white'}`} onClick={() => setIsMobileMenuOpen(false)}>Trade</Link>
-            <Link to="/futures" className={`px-3 py-2 rounded-md text-base font-medium ${location.pathname === '/futures' ? 'text-accent' : 'text-white'}`} onClick={() => setIsMobileMenuOpen(false)}>Derivatives</Link>
-            <Link to="/earn" className={`px-3 py-2 rounded-md text-base font-medium ${location.pathname === '/earn' ? 'text-accent' : 'text-white'}`} onClick={() => setIsMobileMenuOpen(false)}>Earn</Link>
-            <Link to="/wallet" className={`px-3 py-2 rounded-md text-base font-medium ${location.pathname === '/wallet' ? 'text-accent' : 'text-white'}`} onClick={() => setIsMobileMenuOpen(false)}>Wallet</Link>
+            {[
+              { to: '/', label: 'Markets' },
+              { to: '/trade', label: 'Trade' },
+              { to: '/futures', label: 'Derivatives' },
+              { to: '/options', label: 'Options' },
+              { to: '/earn', label: 'Earn' },
+              { to: '/yields', label: 'Yields' },
+              { to: '/wallet', label: 'Wallet' },
+              { to: '/plugin', label: 'Custom Plugin' },
+            ].map((item) => (
+              <Link
+                key={item.to}
+                to={item.to}
+                aria-current={location.pathname === item.to ? 'page' : undefined}
+                className={`px-3 py-2 rounded-md text-base font-medium ${location.pathname === item.to ? 'text-accent bg-white/5' : 'text-white'}`}
+                onClick={() => setIsMobileMenuOpen(false)}
+              >
+                {item.label}
+              </Link>
+            ))}
             
             <div className="border-t border-gray-700 pt-4 pb-2 mt-4">
               {authHeaderState === 'restoring' ? (

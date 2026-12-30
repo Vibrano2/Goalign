@@ -7,6 +7,11 @@ const SYMBOLS = [
   { value: 'ETHUSDT', label: 'ETH' },
 ];
 
+// Default view centres on the ATM strike: this many strikes below and
+// above it (17 strikes total), instead of starting at the far
+// in-the-money end of the chain.
+const ATM_WINDOW = 8;
+
 function isNumber(value) {
   return typeof value === 'number' && Number.isFinite(value);
 }
@@ -165,7 +170,10 @@ export default function Options() {
   const [error, setError] = useState(null);
   const [isFetching, setIsFetching] = useState(true);
   const [selectedExpiry, setSelectedExpiry] = useState(null);
+  const [showAllStrikes, setShowAllStrikes] = useState(false);
   const abortRef = useRef(null);
+  const listRef = useRef(null);
+  const scrolledToAtmRef = useRef(null);
   const cacheRef = useRef(new Map());
   const symbolRef = useRef(symbol);
   useEffect(() => {
@@ -268,12 +276,56 @@ export default function Options() {
 
   const markPrice = isNumber(data?.markPrice) ? data.markPrice : null;
 
-  const atmStrike = useMemo(() => {
-    if (markPrice === null || rows.length === 0) return null;
-    return rows.reduce((closest, row) =>
-      Math.abs(row.strike - markPrice) < Math.abs(closest - markPrice) ? row.strike : closest
-    , rows[0].strike);
+  const atmIndex = useMemo(() => {
+    if (markPrice === null || rows.length === 0) return -1;
+    let closest = 0;
+    rows.forEach((row, index) => {
+      if (Math.abs(row.strike - markPrice) < Math.abs(rows[closest].strike - markPrice)) {
+        closest = index;
+      }
+    });
+    return closest;
   }, [rows, markPrice]);
+
+  const atmStrike = atmIndex >= 0 ? rows[atmIndex].strike : null;
+
+  // Near-ATM window: ATM_WINDOW strikes either side of ATM. Near the
+  // ends of the chain the window shifts so it still shows a full
+  // 2 * ATM_WINDOW + 1 strikes where the chain has that many. With no
+  // mark price there is no ATM, so everything shows.
+  const windowSize = ATM_WINDOW * 2 + 1;
+  const canWindow = atmIndex >= 0 && rows.length > windowSize;
+  const visibleRows = useMemo(() => {
+    if (showAllStrikes || !canWindow) return rows;
+    const start = Math.min(
+      Math.max(atmIndex - ATM_WINDOW, 0),
+      rows.length - windowSize
+    );
+    return rows.slice(start, start + windowSize);
+  }, [rows, showAllStrikes, canWindow, atmIndex, windowSize]);
+
+  // Start at ATM: once per symbol/expiry/view, bring the ATM row or
+  // card into the middle of the viewport so it is visible immediately
+  // instead of below the strikes under it. Refresh keeps the same key,
+  // so it never yanks the page while the user is reading.
+  useEffect(() => {
+    if (showAllStrikes || atmIndex < 0 || visibleRows.length === 0) return;
+    const key = `${symbol}|${activeExpiry}|near`;
+    if (scrolledToAtmRef.current === key) return;
+    const frame = requestAnimationFrame(() => {
+      const candidates = listRef.current?.querySelectorAll('[data-atm-row="true"]') ?? [];
+      const target = [...candidates].find((el) => el.offsetParent !== null);
+      if (!target) return;
+      scrolledToAtmRef.current = key;
+      const rect = target.getBoundingClientRect();
+      if (rect.top >= 0 && rect.bottom <= window.innerHeight) return;
+      window.scrollTo({
+        top: rect.top + window.scrollY - window.innerHeight / 2 + rect.height / 2,
+        behavior: 'auto',
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [symbol, activeExpiry, showAllStrikes, atmIndex, visibleRows]);
 
   const underlying =
     data?.underlying || SYMBOLS.find((item) => item.value === symbol)?.label || symbol;
@@ -441,12 +493,31 @@ export default function Options() {
             </div>
           ) : (
             <>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#0D152D] px-4 py-2.5">
+              <p className="text-xs font-semibold text-slate-400" aria-live="polite">
+                {canWindow && !showAllStrikes
+                  ? `Showing ${visibleRows.length} of ${rows.length} strikes near ATM`
+                  : `Showing all ${rows.length} strikes`}
+              </p>
+              {canWindow && (
+                <button
+                  type="button"
+                  aria-pressed={showAllStrikes}
+                  onClick={() => setShowAllStrikes((value) => !value)}
+                  className="rounded-lg border border-slate-700/60 px-3 py-1.5 text-xs font-bold text-slate-200 transition hover:border-[#00B4D8]/60 hover:text-white"
+                >
+                  {showAllStrikes ? 'Near ATM' : 'Show all strikes'}
+                </button>
+              )}
+            </div>
+            <div ref={listRef}>
             <div className="divide-y divide-slate-800/60 md:hidden">
-              {rows.map((row) => {
+              {visibleRows.map((row) => {
                 const isAtm = row.strike === atmStrike;
                 return (
                   <article
                     key={`${row.expiry}-${row.strike}`}
+                    data-atm-row={isAtm ? 'true' : undefined}
                     className={`p-3 ${isAtm ? 'bg-[#00B4D8]/10' : ''}`}
                   >
                     <div className="flex items-center justify-between gap-3 px-1">
@@ -521,11 +592,12 @@ export default function Options() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((row) => {
+                  {visibleRows.map((row) => {
                     const isAtm = row.strike === atmStrike;
                     return (
                       <tr
                         key={`${row.expiry}-${row.strike}`}
+                        data-atm-row={isAtm ? 'true' : undefined}
                         className={isAtm ? 'bg-[#00B4D8]/10' : 'hover:bg-[#0D152D]/60'}
                       >
                         <QuoteCell value={row.call?.bid} className="font-semibold text-emerald-400" />
@@ -555,6 +627,7 @@ export default function Options() {
                   })}
                 </tbody>
               </table>
+            </div>
             </div>
             </>
           )}
