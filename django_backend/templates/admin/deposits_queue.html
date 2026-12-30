@@ -22,6 +22,26 @@
     </div>
   </div>
 
+  <div class="fintech-card" style="margin-bottom: 16px; padding: 16px;">
+    <h2 style="margin: 0 0 8px;">Deposit auto-detection explorers</h2>
+    <div class="table-wrapper">
+      <table class="fintech-table">
+        <thead><tr><th>Provider</th><th>Asset</th><th>Status</th><th>Configuration</th><th>Note</th></tr></thead>
+        <tbody>
+          {% for explorer in explorer_status %}
+          <tr>
+            <td>{{ explorer.provider }}{% if explorer.attribution %} (<a href="{{ explorer.attribution_url }}" target="_blank" rel="noopener">{{ explorer.attribution }}</a>){% endif %}</td>
+            <td>{{ explorer.asset }} ({{ explorer.network }})</td>
+            <td>{% if explorer.enabled %}Enabled{% else %}Not configured{% endif %}</td>
+            <td>{% if explorer.env_var %}<code>{{ explorer.env_var }}</code>{% else %}No key required{% endif %}</td>
+            <td>{{ explorer.note }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
   <div class="fintech-card">
     <div class="table-wrapper">
       <table class="fintech-table">

@@ -90,7 +90,9 @@ wallet that holds the keys; the app can never spend.
 | LTC/DOGE | BlockCypher | `DEPOSIT_API_URL_LTC` / `_DOGE` |
 | ERC20 | publicnode RPC | `DEPOSIT_RPC_URL_ERC20` |
 | BEP20 | Binance dataseed RPC | `DEPOSIT_RPC_URL_BEP20` |
-| TRC20 | TronGrid | `DEPOSIT_API_URL_TRC20`, optional `DEPOSIT_TRON_API_KEY` |
+| TRC20 | TronGrid | `DEPOSIT_API_URL_TRC20`, optional `DEPOSIT_TRONGRID_API_KEY` (alias `DEPOSIT_TRON_API_KEY`) |
+| ETH native history | Routescan Etherscan-compatible API | `DEPOSIT_ROUTESCAN_API_KEY` enables; `DEPOSIT_ROUTESCAN_API_URL` override. Free tier attribution: Powered by Routescan.io APIs (shown in superadmin deposits queue) |
+| BNB native history | NodeReal / BSCTrace `nr_getAssetTransfers` | `DEPOSIT_NODEREAL_API_KEY` enables; `DEPOSIT_NODEREAL_API_URL` base override (key appended as path) |
 | SOL | Solana mainnet RPC | `DEPOSIT_RPC_URL_SOL` (devnet for staging) |
 | XRP | xrplcluster | `DEPOSIT_RPC_URL_XRP` |
 | ADA | Koios | `DEPOSIT_API_URL_ADA` |
@@ -98,7 +100,11 @@ wallet that holds the keys; the app can never spend.
 Other knobs: `DEPOSIT_REQUIRED_CONFIRMATIONS` (3),
 `DEPOSIT_VERIFY_TIMEOUT_SECONDS` (10),
 `DEPOSIT_VERIFY_GRACE_HOURS` (72 — unverifiable submissions are
-marked failed after this; API-down deposits stay pending meanwhile).
+marked failed after this; API-down deposits stay pending meanwhile),
+`DEPOSIT_EXPLORER_MIN_INTERVAL_SECONDS` (per-provider call spacing
+for free-tier rate limits; HTTP 429 is transient and retried by
+the next poller run). Explorer configured/enabled status (never
+key values) is shown in the superadmin deposits queue.
 
 Token deposits only count transfers of the exact known contract /
 mint (see `EVM_TOKENS` / `SOLANA_MINTS` / `TRON_USDT_CONTRACT` in
@@ -136,7 +142,8 @@ for crediting.
 | SOL, USDT/USDC/PYUSD (SOL) | `getSignaturesForAddress` (owner + token accounts) |
 | XRP | `account_tx`, filtered by destination + tag |
 | ADA | Koios `address_txs` |
-| ETH (ERC20), BNB (BEP20) | **Fallback only by default** — plain JSON-RPC has no address history. Set `DEPOSIT_EXPLORER_API_URL_ERC20` / `_BEP20` (Etherscan-compatible `txlist`, optional `DEPOSIT_EXPLORER_API_KEY_<NETWORK>`) to enable auto-detection; until then users paste the txid (optional-amount path) |
+| ETH (ERC20) | Routescan `txlist` + `txlistinternal` when `DEPOSIT_ROUTESCAN_API_KEY` is set; **fallback only without it** (legacy `DEPOSIT_EXPLORER_API_URL_ERC20` also works) |
+| BNB (BEP20) | NodeReal `nr_getAssetTransfers` external+internal, recent 100,000 blocks, when `DEPOSIT_NODEREAL_API_KEY` is set; **fallback only without it** (legacy `DEPOSIT_EXPLORER_API_URL_BEP20` also works) |
 
 Notes / cost bounds:
 

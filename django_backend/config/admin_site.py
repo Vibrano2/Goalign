@@ -497,8 +497,10 @@ class GoalingSuperAdminSite(admin.AdminSite):
             'account').order_by('-created_at')
         if status_filter != 'all':
             deposits = deposits.filter(status=status_filter)
+        from apps.payments.verification import explorer_status
         context = {
             **self.each_context(request),
+            'explorer_status': explorer_status(),
             'title': 'Deposits Queue',
             'deposits': deposits[:200],
             'status_filter': status_filter,

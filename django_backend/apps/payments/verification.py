@@ -26,12 +26,30 @@ provider needs one, come from the environment):
 - ``DEPOSIT_RPC_URL_ERC20`` / ``DEPOSIT_RPC_URL_BEP20`` /
   ``DEPOSIT_RPC_URL_SOL`` / ``DEPOSIT_RPC_URL_XRP``
 - ``DEPOSIT_TRON_API_KEY`` optional TronGrid key.
+- ``DEPOSIT_ROUTESCAN_API_KEY`` enables ETH native auto-detection
+  via Routescan (Etherscan-compatible txlist/txlistinternal).
+  Without it ETH keeps the optional-txid fallback. Free tier
+  requires the "Powered by Routescan.io APIs" attribution shown in
+  the superadmin deposits queue.
+- ``DEPOSIT_NODEREAL_API_KEY`` enables BNB native auto-detection
+  via NodeReal/BSCTrace ``nr_getAssetTransfers``. Without it BNB
+  keeps the optional-txid fallback.
+- ``DEPOSIT_TRONGRID_API_KEY`` (alias of DEPOSIT_TRON_API_KEY)
+  raises TronGrid limits; TRX/USDT scanning already works keyless
+  and is unchanged when absent.
+- BTC uses mempool.space, no key (DEPOSIT_API_URL_BTC override).
+- Legacy ``DEPOSIT_EXPLORER_API_URL_<NETWORK>`` /
+  ``DEPOSIT_EXPLORER_API_KEY_<NETWORK>`` still enable ETH/BNB.
+- ``DEPOSIT_EXPLORER_MIN_INTERVAL_SECONDS`` overrides the polite
+  per-provider call spacing (rate-limit respect; 429s are
+  transient and retried by the next poller run, never credited).
 
 Base URLs are fixed by configuration, never derived from user input;
 the txid is format-validated before it is placed in any URL/body.
 """
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -54,6 +72,102 @@ def _timeout():
 
 def _env(name, default=''):
     return os.environ.get(name, default).strip()
+
+
+# ------------------------------------------------- explorer providers
+# Named free-tier explorers for native-coin address history.
+# Fail-closed: ETH/BNB auto-detection stays disabled (optional-txid
+# fallback, shared mode untouched) until the owner supplies the
+# provider key via secure entry into the server environment.
+
+_PROVIDER_MIN_INTERVAL = {
+    'routescan': 0.25,   # free key 5 req/s
+    'nodereal': 1.7,     # 250 CU/call, 150 CU/s free tier
+    'trongrid': 0.1,
+    'mempool': 0.25,     # no published limit; poll politely
+}
+_provider_last_call = {}
+
+
+def _rate_gate(provider):
+    """Space provider calls to respect free-tier rate limits."""
+    override = _env('DEPOSIT_EXPLORER_MIN_INTERVAL_SECONDS')
+    try:
+        interval = (float(override) if override
+                    else _PROVIDER_MIN_INTERVAL.get(provider, 0))
+    except ValueError:
+        interval = _PROVIDER_MIN_INTERVAL.get(provider, 0)
+    if interval <= 0:
+        return
+    now = time.monotonic()
+    wait = _provider_last_call.get(provider, 0) + interval - now
+    if wait > 0:
+        time.sleep(min(wait, 5))
+        now = time.monotonic()
+    _provider_last_call[provider] = now
+
+
+def _routescan_key():
+    return _env('DEPOSIT_ROUTESCAN_API_KEY')
+
+
+def _nodereal_key():
+    return _env('DEPOSIT_NODEREAL_API_KEY')
+
+
+def _trongrid_key():
+    return _env('DEPOSIT_TRONGRID_API_KEY') or _env('DEPOSIT_TRON_API_KEY')
+
+
+def explorer_status():
+    """Configured/enabled state per explorer. Never returns keys."""
+    eth_legacy = bool(_env('DEPOSIT_EXPLORER_API_URL_ERC20'))
+    bnb_legacy = bool(_env('DEPOSIT_EXPLORER_API_URL_BEP20'))
+    return [
+        {
+            'provider': 'Routescan', 'asset': 'ETH',
+            'network': 'ERC20',
+            'configured': bool(_routescan_key()) or eth_legacy,
+            'enabled': bool(_routescan_key()) or eth_legacy,
+            'env_var': 'DEPOSIT_ROUTESCAN_API_KEY',
+            'attribution': 'Powered by Routescan.io APIs',
+            'attribution_url': 'https://routescan.io',
+            'note': 'ETH auto-detection off until key is set; '
+                    'optional txid submission remains.',
+        },
+        {
+            'provider': 'NodeReal / BSCTrace', 'asset': 'BNB',
+            'network': 'BEP20',
+            'configured': bool(_nodereal_key()) or bnb_legacy,
+            'enabled': bool(_nodereal_key()) or bnb_legacy,
+            'env_var': 'DEPOSIT_NODEREAL_API_KEY',
+            'attribution': '',
+            'attribution_url': '',
+            'note': 'BNB auto-detection off until key is set; '
+                    'optional txid submission remains.',
+        },
+        {
+            'provider': 'TronGrid', 'asset': 'TRX / USDT',
+            'network': 'TRC20',
+            'configured': bool(_trongrid_key()),
+            'enabled': True,
+            'env_var': 'DEPOSIT_TRONGRID_API_KEY',
+            'attribution': '',
+            'attribution_url': '',
+            'note': 'Scanning works keyless today; a free key '
+                    'raises limits on the shared server IP.',
+        },
+        {
+            'provider': 'mempool.space', 'asset': 'BTC',
+            'network': 'BTC',
+            'configured': True,
+            'enabled': True,
+            'env_var': '',
+            'attribution': '',
+            'attribution_url': '',
+            'note': 'No key required.',
+        },
+    ]
 
 
 @dataclass
@@ -97,6 +211,16 @@ def _http_json(url, payload=None, headers=None):
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise _NotFound(url)
+        if exc.code == 429:
+            retry_after = ''
+            try:
+                retry_after = exc.headers.get('Retry-After', '') or ''
+            except Exception:
+                retry_after = ''
+            suffix = f' (retry after {retry_after}s)' if retry_after else ''
+            raise _Transient(
+                f'HTTP 429 rate limited by verification API{suffix}; '
+                'retried next poller run')
         raise _Transient(f'HTTP {exc.code} from verification API')
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise _Transient(f'verification API unreachable: {exc}')
@@ -227,6 +351,85 @@ def _rpc(url, method, params):
     return response.get('result')
 
 
+def _routescan_get(action, **params):
+    """Routescan Etherscan-compatible GET. Key in header, never URL."""
+    base = _env(
+        'DEPOSIT_ROUTESCAN_API_URL',
+        'https://api.routescan.io/v2/network/mainnet/evm/1/etherscan/api'
+    ).rstrip('/')
+    query = '&'.join(
+        ['module=account', f'action={action}']
+        + [f'{name}={value}' for name, value in params.items()])
+    _rate_gate('routescan')
+    data = _http_json(f'{base}?{query}',
+                      headers={'apikey': _routescan_key()})
+    if not isinstance(data, dict):
+        raise _Transient('Routescan returned malformed data')
+    result = data.get('result')
+    if isinstance(result, list):
+        return result
+    message = str(data.get('message') or result or '')
+    if 'no transactions' in message.lower() or result in (None, ''):
+        return []
+    raise _Transient(f'Routescan error: {message[:120]}')
+
+
+def _nodereal_transfers(**params):
+    """NodeReal nr_getAssetTransfers. Key is in the endpoint path."""
+    base = _env('DEPOSIT_NODEREAL_API_URL',
+                'https://bsc-mainnet.nodereal.io/v1').rstrip('/')
+    _rate_gate('nodereal')
+    result = _rpc(f'{base}/{_nodereal_key()}',
+                  'nr_getAssetTransfers', [params])
+    if not isinstance(result, dict):
+        raise _Transient('NodeReal returned malformed data')
+    return result.get('transfers') or []
+
+
+def _internal_native_amount(asset, network, txid, address):
+    """Sum internal native transfers to address in one tx.
+
+    Returns (Decimal amount, [output indexes]) or (None, []) when
+    no explorer is configured / no internal transfer pays address.
+    Raises _Transient on provider errors (fail-closed pending).
+    """
+    address = address.lower()
+    if asset == 'ETH' and _routescan_key():
+        rows = _routescan_get('txlistinternal', txhash=txid)
+        outputs, total = [], 0
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            if (row.get('to') or '').lower() == address \
+                    and (row.get('from') or '').lower() != address \
+                    and row.get('isError') in (None, '0', 0) \
+                    and int(row.get('value') or 0) > 0:
+                outputs.append(index)
+                total += int(row['value'])
+        if total > 0:
+            return Decimal(total) / Decimal(10 ** 18), outputs
+        return None, []
+    if asset == 'BNB' and _nodereal_key():
+        rows = _nodereal_transfers(
+            category=['internal'], toAddress=address,
+            transactionHash=txid, excludeZeroValue=True,
+            maxCount='0x64')
+        outputs, total = [], 0
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            if (row.get('to') or '').lower() == address \
+                    and (row.get('from') or '').lower() != address \
+                    and row.get('receiptsStatus') in (None, 1, '1') \
+                    and int(row.get('value') or '0x0', 16) > 0:
+                outputs.append(index)
+                total += int(row['value'], 16)
+        if total > 0:
+            return Decimal(total) / Decimal(10 ** 18), outputs
+        return None, []
+    return None, []
+
+
 def _verify_evm(asset, network, txid, address):
     default_rpc = ('https://ethereum-rpc.publicnode.com'
                    if network == 'ERC20'
@@ -257,16 +460,29 @@ def _verify_evm(asset, network, txid, address):
         if (tx.get('from') or '').lower() == address:
             return _failed('Transaction spends from the deposit '
                            'address (sweep), not a deposit.')
-        if (tx.get('to') or '').lower() != address:
+        if (tx.get('to') or '').lower() == address:
+            amount = Decimal(int(tx.get('value') or '0x0', 16)) \
+                / Decimal(10 ** 18)
+            if amount <= 0:
+                return _failed('Transaction pays zero to your address.')
+            return VerificationResult(
+                outcome='verified', amount=amount, output_index=0,
+                output_indexes=[0], confirmations=confirmations,
+                reason=f'{confirmations} confirmation(s)')
+        # Contract-mediated (internal) native transfer: only an
+        # indexed explorer can prove it. Without the provider key
+        # this stays a definitive no-credit, exactly as before.
+        amount, outputs = _internal_native_amount(
+            asset, network, txid, address)
+        if amount is None:
             return _failed('Transaction does not pay your assigned '
                            'deposit address.')
-        amount = Decimal(int(tx.get('value') or '0x0', 16)) / Decimal(10 ** 18)
-        if amount <= 0:
-            return _failed('Transaction pays zero to your address.')
         return VerificationResult(
-            outcome='verified', amount=amount, output_index=0,
-            output_indexes=[0], confirmations=confirmations,
-            reason=f'{confirmations} confirmation(s)')
+            outcome='verified', amount=amount,
+            output_index=outputs[0], output_indexes=outputs,
+            confirmations=confirmations,
+            reason=f'{confirmations} confirmation(s) (internal '
+                   'transfer)')
 
     token = EVM_TOKENS.get((asset, network))
     if token is None:
@@ -322,7 +538,7 @@ def _verify_tron(asset, network, txid, address):
     base = _env('DEPOSIT_API_URL_TRC20',
                 'https://api.trongrid.io').rstrip('/')
     headers = {}
-    api_key = _env('DEPOSIT_TRON_API_KEY')
+    api_key = _trongrid_key()
     if api_key:
         headers['TRON-PRO-API-KEY'] = api_key
     txid = txid.lower().removeprefix('0x')
@@ -628,10 +844,13 @@ def verify_deposit_tx(asset, network, txid, address, destination_tag=None):
 # addresses only, already-known txs skipped by the caller.
 #
 # Native ETH/BNB have no address-history method on a plain JSON-RPC
-# node, so they auto-detect only when an Etherscan-compatible
-# explorer API is configured (DEPOSIT_EXPLORER_API_URL_ERC20 /
-# _BEP20, optional DEPOSIT_EXPLORER_API_KEY_<NETWORK>); otherwise
-# they keep the optional-txid fallback. EVM tokens scan via
+# node, so they auto-detect only when Routescan (ETH) / NodeReal
+# (BNB) keys are configured, or a legacy Etherscan-compatible
+# explorer API (DEPOSIT_EXPLORER_API_URL_ERC20 / _BEP20); otherwise
+# they keep the optional-txid fallback. Scanner candidates are
+# never credited directly: verify_deposit_tx re-checks recipient,
+# amount, receipt status and confirmations (reorg-safe: a tx that
+# drops out or loses confirmations stays pending, never credits). EVM tokens scan via
 # eth_getLogs Transfer events over a recent block window
 # (DEPOSIT_SCAN_BLOCKS_<NETWORK>, default 10000 ERC20 / 30000 BEP20;
 # the 2-minute cron only needs a window covering cron downtime --
@@ -657,8 +876,12 @@ def auto_detect_supported(asset, network):
     network = str(network or '').strip().upper()
     if (asset, network) not in VERIFIABLE_PAIRS:
         return False
-    if asset in ('ETH', 'BNB'):
-        return bool(_env(f'DEPOSIT_EXPLORER_API_URL_{network}'))
+    if asset == 'ETH':
+        return bool(_routescan_key()
+                    or _env('DEPOSIT_EXPLORER_API_URL_ERC20'))
+    if asset == 'BNB':
+        return bool(_nodereal_key()
+                    or _env('DEPOSIT_EXPLORER_API_URL_BEP20'))
     return True
 
 
@@ -671,6 +894,7 @@ FALLBACK_PAIRS = VERIFIABLE_PAIRS - AUTO_DETECT_PAIRS
 
 def _scan_esplora(address, limit):
     base = _env('DEPOSIT_API_URL_BTC', 'https://mempool.space/api').rstrip('/')
+    _rate_gate('mempool')
     txs = _http_json(f'{base}/address/{address}/txs')
     txids = []
     for tx in (txs or [])[:limit]:
@@ -737,6 +961,49 @@ def _scan_evm_token(asset, network, address, limit):
     return txids[-limit:]
 
 
+def _scan_routescan_eth(address, limit):
+    """ETH native history via Routescan txlist + txlistinternal."""
+    txids = []
+    for action in ('txlist', 'txlistinternal'):
+        rows = _routescan_get(
+            action, address=address, page=1, offset=limit, sort='desc')
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if (row.get('to') or '').lower() == address.lower() \
+                    and (row.get('from') or '').lower() != address.lower() \
+                    and int(row.get('value') or 0) > 0 \
+                    and row.get('isError') in (None, '0', 0) \
+                    and row.get('txreceipt_status') in (None, '', '1', 1) \
+                    and row.get('hash') and row['hash'] not in txids:
+                txids.append(row['hash'])
+    return txids[:limit]
+
+
+def _scan_nodereal_bnb(address, limit):
+    """BNB native history via NodeReal nr_getAssetTransfers.
+
+    toBlock=latest alone makes NodeReal scan the most recent
+    100,000 blocks; older deposits keep the optional-txid path.
+    """
+    rows = _nodereal_transfers(
+        category=['external', 'internal'], toAddress=address,
+        toBlock='latest', order='desc', excludeZeroValue=True,
+        maxCount=hex(limit))
+    txids = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if (row.get('to') or '').lower() == address.lower() \
+                and (row.get('from') or '').lower() != address.lower() \
+                and int(row.get('value') or '0x0', 16) > 0 \
+                and row.get('receiptsStatus') in (None, 1, '1') \
+                and row.get('asset') in (None, 'BNB') \
+                and row.get('hash') and row['hash'] not in txids:
+            txids.append(row['hash'])
+    return txids[:limit]
+
+
 def _scan_evm_native_explorer(network, address, limit):
     base = _env(f'DEPOSIT_EXPLORER_API_URL_{network}').rstrip('/')
     if not base:
@@ -762,7 +1029,7 @@ def _scan_evm_native_explorer(network, address, limit):
 
 def _tron_headers():
     headers = {}
-    api_key = _env('DEPOSIT_TRON_API_KEY')
+    api_key = _trongrid_key()
     if api_key:
         headers['TRON-PRO-API-KEY'] = api_key
     return headers
@@ -773,21 +1040,25 @@ def _scan_tron(asset, address, limit):
                 'https://api.trongrid.io').rstrip('/')
     headers = _tron_headers()
     txids = []
+    _rate_gate('trongrid')
     if asset == 'USDT':
         data = _http_json(
             f'{base}/v1/accounts/{address}/transactions/trc20'
-            f'?limit={limit}&contract_address={TRON_USDT_CONTRACT}',
+            f'?limit={limit}&only_confirmed=true&only_to=true'
+            f'&contract_address={TRON_USDT_CONTRACT}',
             headers=headers)
         for tx in (data.get('data') or []) if isinstance(data, dict) else []:
             token = tx.get('token_info') or {}
             if tx.get('to') == address and tx.get('from') != address \
+                    and tx.get('type') in (None, 'Transfer') \
                     and token.get('address') in (None, TRON_USDT_CONTRACT) \
                     and tx.get('transaction_id'):
                 txids.append(tx['transaction_id'])
         return txids
     # Native TRX
     data = _http_json(
-        f'{base}/v1/accounts/{address}/transactions?limit={limit}',
+        f'{base}/v1/accounts/{address}/transactions?limit={limit}'
+        '&only_confirmed=true&only_to=true',
         headers=headers)
     user_hex = _tron_hex_address(address)
     for tx in (data.get('data') or []) if isinstance(data, dict) else []:
@@ -881,13 +1152,21 @@ def scan_address_txs(asset, network, address, destination_tag=None,
             txids = _scan_blockcypher(network, address, limit)
         elif network in ('ERC20', 'BEP20'):
             if asset in ('ETH', 'BNB'):
-                txids = _scan_evm_native_explorer(network, address, limit)
+                if asset == 'ETH' and _routescan_key():
+                    txids = _scan_routescan_eth(address, limit)
+                elif asset == 'BNB' and _nodereal_key():
+                    txids = _scan_nodereal_bnb(address, limit)
+                else:
+                    txids = _scan_evm_native_explorer(
+                        network, address, limit)
                 if txids is None:
+                    env_var = ('DEPOSIT_ROUTESCAN_API_KEY'
+                               if asset == 'ETH'
+                               else 'DEPOSIT_NODEREAL_API_KEY')
                     return ScanResult(
                         outcome='unsupported',
-                        reason=f'{asset} auto-detection needs an '
-                               'explorer API '
-                               f'(DEPOSIT_EXPLORER_API_URL_{network}); '
+                        reason=f'{asset} auto-detection is not '
+                               f'configured ({env_var} not set); '
                                'optional txid submission remains.')
             else:
                 txids = _scan_evm_token(asset, network, address, limit)

@@ -27,6 +27,7 @@ from apps.authentication.permissions import is_effective_admin
 from apps.authentication.models import (
     AccountSecurity, GoalignAccount, GoalignProfile,
 )
+from apps.authentication.disposable_email import is_disposable_email
 from apps.authentication.member import (
     apply_vip_expiry, ensure_member_profile, find_referrer,
 )
@@ -142,6 +143,14 @@ class RegisterView(APIView):
         except ValidationError:
             return Response(
                 {'error': 'Enter a valid email address.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if is_disposable_email(email):
+            return Response(
+                {'error': 'Disposable email addresses are not '
+                          'accepted. Please register with a permanent '
+                          'email address.',
+                 'code': 'DISPOSABLE_EMAIL'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if not isinstance(password, str) or not password:
