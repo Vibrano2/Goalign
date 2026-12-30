@@ -123,8 +123,17 @@ class SpotContainmentTests(TestCase):
             self.assertEqual(response.status_code, 503, (url, response.data))
             self.assertEqual(
                 response.data.get('code'), 'mock_finance_disabled', url)
-        self.assertEqual(
-            self.client.get('/api/options/chain/BTCUSDT').status_code, 503)
+        # Options chain is display-only live market data now (not
+        # mock finance); with providers unreachable in tests it is
+        # either real data or an honest unavailable 503, never the
+        # mock gate. Trading above stays gated.
+        from unittest import mock as _mock
+        from apps.trading import options_chain as _oc
+        with _mock.patch.object(_oc, '_fetch_json', return_value=None):
+            chain = self.client.get('/api/options/chain/BTCUSDT')
+        self.assertEqual(chain.status_code, 503)
+        self.assertEqual(chain.data.get('code'),
+                         'options_chain_unavailable')
         self.assertEqual(
             self.client.get('/api/copytrade/masters').status_code, 503)
         self.assertEqual(

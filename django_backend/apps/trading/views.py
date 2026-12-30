@@ -457,38 +457,28 @@ class FuturesCloseView(APIView):
 # OPTIONS TRADING VIEWS
 # ==============================================================================
 class OptionsChainView(APIView):
+    """Live BTC/ETH options chain for display (OKX, Deribit
+    fallback). Read-only market data; options trading/settlement
+    does not exist on Goaling, so OptionsTradeView stays gated."""
     permission_classes = [AllowAny]  # public, read-only market data
 
     def get(self, request, symbol):
-        gate = mock_finance_gate('Options trading')
-        if gate:
-            return gate
+        from .options_chain import (
+            OptionsChainUnavailable, SUPPORTED, get_options_chain)
         symbol = symbol.upper()
-        if symbol not in SPOT_PAIRS:
-            return Response({'error': f'Unknown or unlisted symbol: {symbol}'}, status=status.HTTP_400_BAD_REQUEST)
-        mark_price = float(get_live_price(symbol))
-        step = 1000 if 'BTC' in symbol else 100
-        base_strike = round(mark_price / step) * step
-
-        strikes = [base_strike + (i * step) for i in range(-5, 6)]
-
-        def calc_premium(strike, opt_type):
-            dist = abs(strike - mark_price)
-            itm = max(0, mark_price - strike) if opt_type == 'call' else max(0, strike - mark_price)
-            time_val = max(10, (step * 2) - (dist * 0.5))
-            prem = itm + time_val
-            spread = prem * 0.02
-            return {
-                'bid': max(0.1, round(prem - spread, 2)),
-                'ask': max(0.1, round(prem + spread, 2)),
-                'mark': max(0.1, round(prem, 2))
-            }
-
-        chain = [
-            {'strike': s, 'call': calc_premium(s, 'call'), 'put': calc_premium(s, 'put')}
-            for s in strikes
-        ]
-        return Response({'symbol': symbol, 'markPrice': mark_price, 'chain': chain}, status=status.HTTP_200_OK)
+        if symbol not in SUPPORTED:
+            return Response(
+                {'error': 'Options chain is available for BTCUSDT '
+                          'and ETHUSDT only.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        try:
+            payload = get_options_chain(symbol)
+        except OptionsChainUnavailable as exc:
+            return Response(
+                {'error': str(exc),
+                 'code': 'options_chain_unavailable'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response(payload, status=status.HTTP_200_OK)
 
 
 class OptionsTradeView(APIView):
