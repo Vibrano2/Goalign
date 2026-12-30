@@ -7,7 +7,8 @@ from django.contrib.auth.models import Group, User
 from django.core import mail
 from django.core.cache import cache
 from django.utils import timezone
-from django.test import TestCase, override_settings
+from django.conf import settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient, APIRequestFactory
 
 from apps.authentication.models import (
@@ -884,6 +885,20 @@ class AuthHardeningTests(TestCase):
             for _ in range(12)
         ]
         self.assertIn(429, statuses)
+
+
+class SessionLifetimeConfigTests(SimpleTestCase):
+    """Owner directive: users stay logged in. Refresh lifetime is
+    30 days sliding (rotation re-issues on every refresh), with
+    rotation + blacklist unchanged so logout still revokes."""
+
+    def test_refresh_lifetime_is_30_days_with_rotation(self):
+        self.assertEqual(
+            settings.SIMPLE_JWT['REFRESH_TOKEN_LIFETIME'],
+            timedelta(days=30),
+        )
+        self.assertTrue(settings.SIMPLE_JWT['ROTATE_REFRESH_TOKENS'])
+        self.assertTrue(settings.SIMPLE_JWT['BLACKLIST_AFTER_ROTATION'])
 
 
 class RefreshThrottleTests(TestCase):

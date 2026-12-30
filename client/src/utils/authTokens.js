@@ -1,8 +1,11 @@
 // JWT token storage for the SPA.
 //
 // The short-lived access token (30 min) lives in memory only. The
-// refresh token (7 days, rotated + blacklisted on every use) is kept in
-// localStorage so sessions survive reloads. Tradeoff: localStorage is
+// refresh token (30 days sliding, rotated + blacklisted on every use)
+// is kept in localStorage when "Remember me" is checked (the default)
+// so sessions survive reloads and browser restarts; unchecked it goes
+// to sessionStorage and ends when the browser closes. Tradeoff:
+// localStorage is
 // readable by any script running on this origin, so an XSS bug could
 // steal the refresh token; rotation/blacklisting limits replay, and
 // logout revokes it server-side. The alternative (httpOnly cookie)
@@ -26,30 +29,49 @@ const PROACTIVE_LEAD_MS = 5 * 60 * 1000;
 const FALLBACK_ACCESS_LIFETIME_MS = 30 * 60 * 1000;
 const TRANSIENT_RETRY_MS = 60 * 1000;
 
-function browserStorage() {
+function webStorage(area) {
   return {
     get() {
       try {
-        return window.localStorage.getItem(REFRESH_TOKEN_KEY);
+        return window[area].getItem(REFRESH_TOKEN_KEY);
       } catch {
         return null;
       }
     },
     set(value) {
       try {
-        window.localStorage.setItem(REFRESH_TOKEN_KEY, value);
+        window[area].setItem(REFRESH_TOKEN_KEY, value);
       } catch {
         // Storage unavailable (private mode): session lasts for this tab.
       }
     },
     remove() {
       try {
-        window.localStorage.removeItem(REFRESH_TOKEN_KEY);
+        window[area].removeItem(REFRESH_TOKEN_KEY);
       } catch {
         // Nothing to clear if storage is unavailable.
       }
     },
   };
+}
+
+function browserStorages() {
+  return {
+    persistent: webStorage('localStorage'),
+    session: webStorage('sessionStorage'),
+  };
+}
+
+/**
+ * What the header should show. While the session is restoring and a
+ * refresh token exists, show a neutral placeholder: flashing
+ * Log In/Sign Up looks exactly like a logout to the user. With no
+ * stored token there is nothing to restore, so Log In shows at once.
+ */
+export function resolveAuthHeaderState({ user, loading, hasStoredToken }) {
+  if (user) return 'authenticated';
+  if (loading && hasStoredToken) return 'restoring';
+  return 'anonymous';
 }
 
 // Scheduling only: read the exp claim without verifying the signature
@@ -69,11 +91,34 @@ function accessExpiryMs(token) {
  * Token manager factory. The app uses the default singleton below;
  * tests create one manager per simulated tab sharing one storage.
  *
- * deps: { storage, fetchFn, apiBaseUrl, locks, setTimeoutFn,
- *         clearTimeoutFn, nowFn }
+ * deps: { storage | storages {persistent, session}, fetchFn,
+ *         apiBaseUrl, locks, setTimeoutFn, clearTimeoutFn, nowFn }
+ * A single `storage` dep (tests) acts as the persistent store.
  */
 export function createAuthTokenManager(deps = {}) {
-  const storage = deps.storage || browserStorage();
+  const storages =
+    deps.storages ||
+    (deps.storage
+      ? { persistent: deps.storage, session: deps.sessionStorage || null }
+      : browserStorages());
+  // Active store follows where the token actually lives: a token in
+  // sessionStorage means this tab chose "do not remember me".
+  function activeStorage() {
+    if (storages.session && storages.session.get()) return storages.session;
+    return storages.persistent;
+  }
+  const storage = {
+    get: () =>
+      (storages.session && storages.session.get()) ||
+      storages.persistent.get(),
+    set: (value) => activeStorage().set(value),
+    remove: () => {
+      storages.persistent.remove();
+      if (storages.session) storages.session.remove();
+    },
+  };
+  const isSessionMode = () =>
+    Boolean(storages.session && storages.session.get());
   const fetchFn = deps.fetchFn || ((...args) => fetch(...args));
   const apiBaseUrl = deps.apiBaseUrl ?? API_BASE_URL;
   const locks =
@@ -148,7 +193,10 @@ export function createAuthTokenManager(deps = {}) {
     }, delay);
   }
 
-  function setTokens({ access, refresh } = {}) {
+  // remember: true -> localStorage (survives browser restart),
+  // false -> sessionStorage (this browser session only). Omitted
+  // (refresh rotation, password change) keeps the current mode.
+  function setTokens({ access, refresh } = {}, { remember } = {}) {
     if (access) {
       accessToken = access;
       accessExpiresAt = accessExpiryMs(access);
@@ -156,7 +204,15 @@ export function createAuthTokenManager(deps = {}) {
     }
     if (refresh) {
       knownRefreshToken = refresh;
-      storage.set(refresh);
+      if (remember === false && storages.session) {
+        storages.persistent.remove();
+        storages.session.set(refresh);
+      } else if (remember === true) {
+        if (storages.session) storages.session.remove();
+        storages.persistent.set(refresh);
+      } else {
+        storage.set(refresh);
+      }
     }
     if (access || refresh) scheduleProactiveRefresh();
   }
@@ -278,6 +334,10 @@ export function createAuthTokenManager(deps = {}) {
    */
   function handleStorageEvent(event) {
     if (!event || event.key !== REFRESH_TOKEN_KEY) return;
+    // Session-mode tabs (remember me unchecked) are deliberately not
+    // synced with other tabs: a persistent login/logout elsewhere
+    // must not adopt into or kill this tab's session.
+    if (isSessionMode()) return;
     const newValue = event.newValue || null;
 
     if (!newValue) {
@@ -329,6 +389,8 @@ export function createAuthTokenManager(deps = {}) {
   return {
     getAccessToken: () => accessToken,
     getRefreshToken: () => storage.get(),
+    hasStoredToken: () => Boolean(storage.get()),
+    isSessionMode,
     isAccessTokenValid,
     setTokens,
     clearTokens,
@@ -345,6 +407,7 @@ const defaultManager = createAuthTokenManager();
 
 export const getAccessToken = defaultManager.getAccessToken;
 export const getRefreshToken = defaultManager.getRefreshToken;
+export const hasStoredToken = defaultManager.hasStoredToken;
 export const isAccessTokenValid = defaultManager.isAccessTokenValid;
 export const setTokens = defaultManager.setTokens;
 export const clearTokens = defaultManager.clearTokens;

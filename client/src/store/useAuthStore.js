@@ -47,7 +47,7 @@ async function authRequest(path, body, fallbackError) {
 const useAuthStore = create((set) => ({
   user: null,
   loading: true,
-  login: async (email, password, totpCode) => {
+  login: async (email, password, totpCode, remember = true) => {
     const body = { email, password };
     if (totpCode) body.totp_code = totpCode;
     const data = await authRequest(
@@ -55,7 +55,7 @@ const useAuthStore = create((set) => ({
       body,
       'Failed to login'
     );
-    setTokens(data);
+    setTokens(data, { remember });
     set({ user: normalizeUser(data.user), loading: false });
     return data;
   },
@@ -144,7 +144,7 @@ function restoreSession() {
           });
           return;
         }
-        if (res.status === 401 || res.status === 403) {
+        if (res.status === 401) {
           // Only clear if no newer session arrived meanwhile.
           if (!clearTokensIfMatches(sessionRefreshToken) && getRefreshToken()) {
             continue;
@@ -152,9 +152,10 @@ function restoreSession() {
           useAuthStore.setState({ user: null, loading: false });
           return;
         }
-        // Transient server error: keep the session tokens, just
-        // render logged-out for this load rather than destroying
-        // the session.
+        // 403/429/5xx and other transient errors: keep the session
+        // tokens, just render logged-out for this load rather than
+        // destroying the session. Only a definitive 401 (dead
+        // refresh token) ends it.
         useAuthStore.setState({ user: null, loading: false });
         return;
       } catch {

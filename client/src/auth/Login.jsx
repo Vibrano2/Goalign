@@ -9,6 +9,7 @@ const Login = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [totpRequired, setTotpRequired] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
@@ -20,7 +21,7 @@ const Login = () => {
     setLoading(true);
     
     try {
-      const data = await login(email, password, totpRequired ? totpCode.trim() : undefined);
+      const data = await login(email, password, totpRequired ? totpCode.trim() : undefined, rememberMe);
 
       navigate(data.user?.email_verified ? '/' : '/verify-email');
     } catch (err) {
@@ -123,6 +124,8 @@ const Login = () => {
                   id="remember-me"
                   name="remember-me"
                   type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
                   className="h-4 w-4 text-accent focus:ring-accent border-gray-300 rounded"
                 />
                 <label htmlFor="remember-me" className="ml-2 block text-sm text-secondary">

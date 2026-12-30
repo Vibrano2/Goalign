@@ -1,12 +1,20 @@
 import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import useAuthStore from '../store/useAuthStore';
+import { hasStoredToken, resolveAuthHeaderState } from '../utils/authTokens.js';
 
 const Navigation = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, logout } = useAuthStore();
+  const { user, loading, logout } = useAuthStore();
   const isAuthenticated = !!user;
+  // While a stored session restores, show a neutral placeholder
+  // instead of Log In/Sign Up (that flash reads as a logout).
+  const authHeaderState = resolveAuthHeaderState({
+    user,
+    loading,
+    hasStoredToken: hasStoredToken(),
+  });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   const isActive = (path) =>
@@ -58,7 +66,12 @@ const Navigation = () => {
           <div className="flex items-center space-x-4">
             
             <div className="flex items-center space-x-3 ml-2">
-              {isAuthenticated ? (
+              {authHeaderState === 'restoring' ? (
+                <div aria-hidden="true" className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-full bg-white/20 animate-pulse shrink-0" />
+                  <div className="hidden lg:block h-4 w-20 rounded bg-white/20 animate-pulse" />
+                </div>
+              ) : isAuthenticated ? (
                 <>
                   <Link to="/profile" className="flex items-center gap-2 text-white hover:text-accent text-sm font-medium whitespace-nowrap">
                     <div className="w-8 h-8 rounded-full bg-secondary flex items-center justify-center text-white font-bold shrink-0">
@@ -110,7 +123,11 @@ const Navigation = () => {
             <Link to="/wallet" className={`px-3 py-2 rounded-md text-base font-medium ${location.pathname === '/wallet' ? 'text-accent' : 'text-white'}`} onClick={() => setIsMobileMenuOpen(false)}>Wallet</Link>
             
             <div className="border-t border-gray-700 pt-4 pb-2 mt-4">
-              {isAuthenticated ? (
+              {authHeaderState === 'restoring' ? (
+                <div aria-hidden="true" className="px-3 py-2">
+                  <div className="h-4 w-24 rounded bg-white/20 animate-pulse" />
+                </div>
+              ) : isAuthenticated ? (
                 <>
                   <Link to="/profile" className="px-3 py-2 rounded-md text-base font-medium text-white hover:text-accent block" onClick={() => setIsMobileMenuOpen(false)}>Profile</Link>
                   <button onClick={() => { handleLogout(); setIsMobileMenuOpen(false); }} className="px-3 py-2 rounded-md text-base font-medium text-gray-300 hover:text-white w-full text-left">

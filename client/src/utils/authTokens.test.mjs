@@ -2,7 +2,10 @@
 // (node --test, no extra dependencies).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createAuthTokenManager } from './authTokens.js';
+import {
+  createAuthTokenManager,
+  resolveAuthHeaderState,
+} from './authTokens.js';
 
 function makeAccessToken(expiresInSeconds = 1800) {
   const payload = Buffer.from(
@@ -228,4 +231,105 @@ test('proactive refresh is scheduled before access expiry', async () => {
   assert.equal(backend.calls.length, 1, 'timer fired a refresh');
   assert.ok(tab.getAccessToken());
   tab.dispose();
+});
+
+test('remember me checked stores in persistent, unchecked in session', async () => {
+  const persistent = makeSharedStorage(null);
+  const session = makeSharedStorage(null);
+  const backend = makeBackend('refresh-0');
+  const tab = createAuthTokenManager({
+    storages: { persistent, session },
+    fetchFn: backend.fetchFn,
+    apiBaseUrl: 'https://api.example.test',
+    locks: null,
+  });
+
+  tab.setTokens(
+    { access: makeAccessToken(), refresh: 'refresh-0' },
+    { remember: false }
+  );
+  assert.equal(session.get(), 'refresh-0');
+  assert.equal(persistent.get(), null);
+  assert.equal(tab.isSessionMode(), true);
+
+  // Rotation keeps session mode (no remember flag on refresh).
+  await tab.refreshAccessToken();
+  assert.equal(session.get(), backend.current());
+  assert.equal(persistent.get(), null);
+
+  // Checking remember me next login moves it to persistent only.
+  tab.setTokens(
+    { access: makeAccessToken(), refresh: backend.current() },
+    { remember: true }
+  );
+  assert.equal(persistent.get(), backend.current());
+  assert.equal(session.get(), null);
+  assert.equal(tab.isSessionMode(), false);
+
+  tab.clearTokens();
+  assert.equal(persistent.get(), null);
+  assert.equal(session.get(), null);
+  tab.dispose();
+});
+
+test('session-mode tab ignores persistent logout in another tab', async () => {
+  const persistent = makeSharedStorage(null);
+  const session = makeSharedStorage('refresh-0');
+  const backend = makeBackend('refresh-0');
+  const tab = createAuthTokenManager({
+    storages: { persistent, session },
+    fetchFn: backend.fetchFn,
+    apiBaseUrl: 'https://api.example.test',
+    locks: null,
+  });
+  tab.setTokens({ access: makeAccessToken(), refresh: 'refresh-0' }, { remember: false });
+  const events = [];
+  tab.onSessionChange((e) => events.push(e.type));
+
+  tab.handleStorageEvent({
+    key: 'goalign_refresh_token',
+    newValue: null,
+    oldValue: 'other-tab-token',
+  });
+
+  assert.ok(tab.getAccessToken(), 'session tab stays logged in');
+  assert.deepEqual(events, []);
+  tab.dispose();
+});
+
+test('transient 429 and network failure keep the stored session', async () => {
+  for (const fetchFn of [
+    async () => ({ ok: false, status: 429, json: async () => ({}) }),
+    async () => { throw new Error('offline'); },
+  ]) {
+    const storage = makeSharedStorage('refresh-0');
+    const tab = createAuthTokenManager({
+      storage,
+      fetchFn,
+      apiBaseUrl: 'https://api.example.test',
+      locks: null,
+    });
+    assert.equal(await tab.refreshAccessToken(), null);
+    assert.equal(storage.get(), 'refresh-0');
+    tab.dispose();
+  }
+});
+
+test('header state: restoring placeholder only with stored token', () => {
+  assert.equal(
+    resolveAuthHeaderState({ user: null, loading: true, hasStoredToken: true }),
+    'restoring'
+  );
+  assert.equal(
+    resolveAuthHeaderState({ user: null, loading: true, hasStoredToken: false }),
+    'anonymous'
+  );
+  assert.equal(
+    resolveAuthHeaderState({ user: { id: 1 }, loading: true, hasStoredToken: true }),
+    'authenticated'
+  );
+  assert.equal(
+    resolveAuthHeaderState({ user: null, loading: false, hasStoredToken: true }),
+    'anonymous'
+  );
 });
