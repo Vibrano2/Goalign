@@ -32,6 +32,9 @@ export default function Profile() {
   const [toast, setToast] = useState(null);
   const [team, setTeam] = useState(null);
   const [teamOpen, setTeamOpen] = useState(false);
+  const [rewards, setRewards] = useState(null);
+  const [rewardsError, setRewardsError] = useState('');
+  const [rewardsTotal, setRewardsTotal] = useState(null);
 
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [isSignOutModalOpen, setIsSignOutModalOpen] = useState(false);
@@ -110,15 +113,32 @@ export default function Profile() {
 
   const openTeam = async () => {
     setTeamOpen(true);
-    if (team !== null) return;
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/vip/team`);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Could not load your team.');
-      setTeam(data.team || []);
-    } catch (err) {
-      showToast(err.message, 'error');
-      setTeam([]);
+    if (team !== null && rewards !== null) return;
+    // Team and referral rewards load together; one failing must not
+    // blank the other.
+    if (team === null) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/vip/team`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not load your team.');
+        setTeam(data.team || []);
+      } catch (err) {
+        showToast(err.message, 'error');
+        setTeam([]);
+      }
+    }
+    if (rewards === null) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/vip/rewards`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not load rewards.');
+        setRewards(data.rewards || []);
+        setRewardsTotal(data.total_rewards_usdt ?? null);
+        setRewardsError('');
+      } catch (err) {
+        setRewards([]);
+        setRewardsError(err.message);
+      }
     }
   };
 
@@ -212,6 +232,33 @@ export default function Profile() {
       ? n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       : '0.00';
   };
+
+  // USDT internal transfer limits from the VIP status endpoint.
+  // Only USDT transfers count toward them; other assets are not
+  // counted. Usage resets on UTC boundaries.
+  const transferUsage = vipStatus?.transfer_usage || null;
+  const limitRows = transferUsage
+    ? [
+        {
+          label: 'Daily',
+          used: Number(transferUsage.daily_used) || 0,
+          remaining: Number(transferUsage.daily_remaining) || 0,
+          limit: Number(vipStatus.daily_transfer_limit) || 0,
+          bar: 'bg-[#0077B6]',
+        },
+        {
+          label: 'Monthly',
+          used: Number(transferUsage.monthly_used) || 0,
+          remaining: Number(transferUsage.monthly_remaining) || 0,
+          limit: Number(vipStatus.monthly_transfer_limit) || 0,
+          bar: 'bg-[#00B4D8]',
+        },
+      ]
+    : [];
+  const rewardRate = Number(vipStatus?.referral_reward_rate);
+  const rewardPct = Number.isFinite(rewardRate) && rewardRate > 0
+    ? Math.round(rewardRate * 100)
+    : 10;
 
   const tools = [
     { label: 'My Wallet', icon: Wallet, color: 'text-[#2185ff]', go: () => navigate('/wallet') },
@@ -345,6 +392,54 @@ export default function Profile() {
           </div>
         </div>
 
+        {/* USDT transfer limits */}
+        {transferUsage && (
+          <div className="bg-white rounded-2xl shadow-md p-5">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="font-black text-[#03045E]">USDT Transfer Limits</h2>
+              <span className="text-xs font-black bg-[#CAF0F8] text-[#03045E] px-2 py-0.5 rounded-full shrink-0">
+                VIP{vipLevel}
+              </span>
+            </div>
+            <div className="space-y-4 mt-4">
+              {limitRows.map(({ label, used, remaining, limit, bar }) => (
+                <div key={label}>
+                  <div className="flex items-baseline justify-between gap-3 text-sm">
+                    <span className="font-bold text-gray-800">{label}</span>
+                    <span className="text-gray-500 text-right">
+                      {stat(used)} / {stat(limit)} USDT used
+                    </span>
+                  </div>
+                  <div
+                    className="h-2.5 rounded-full bg-[#CAF0F8] mt-1.5 overflow-hidden"
+                    role="progressbar"
+                    aria-label={`${label} USDT transfer limit used`}
+                    aria-valuemin={0}
+                    aria-valuemax={limit}
+                    aria-valuenow={Math.min(used, limit)}
+                  >
+                    <div
+                      className={`h-full rounded-full ${bar}`}
+                      style={{
+                        width: `${limit > 0
+                          ? Math.min(100, Math.max(0, (used / limit) * 100))
+                          : 0}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="text-xs text-[#0077B6] font-semibold mt-1">
+                    {stat(remaining)} USDT remaining
+                  </div>
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-gray-500 mt-4 leading-relaxed">
+              Limits apply to USDT internal transfers only. Other assets
+              are not counted. Usage resets on UTC boundaries.
+            </p>
+          </div>
+        )}
+
         {/* More Tools */}
         <div className="bg-white rounded-2xl shadow-md p-5">
           <h2 className="font-black text-gray-900 mb-4">More Tools</h2>
@@ -375,6 +470,9 @@ export default function Profile() {
             <p className="text-xs text-gray-500 mt-1">
               People who registered with your referral code {referralCode}.
             </p>
+            <p className="text-sm font-semibold text-[#0077B6] mt-2">
+              Earn {rewardPct}% of your referral VIP package price in USDT
+            </p>
             {team === null ? (
               <p className="text-sm text-gray-500 mt-4">Loading team...</p>
             ) : team.length === 0 ? (
@@ -391,7 +489,7 @@ export default function Profile() {
                       </div>
                       <div className="text-xs text-gray-400">
                         {member.email_masked} · joined{' '}
-                        {new Date(member.joined_at).toLocaleDateString('en-GB')}
+                        {new Date(member.joined_at).toLocaleDateString('en-US')}
                       </div>
                     </div>
                     <span className="text-xs font-black bg-orange-100 text-orange-600 px-2 py-0.5 rounded-full shrink-0">
@@ -401,6 +499,66 @@ export default function Profile() {
                 ))}
               </ul>
             )}
+
+            {/* Referral rewards history */}
+            <div className="border-t border-gray-100 mt-4 pt-4">
+              <div className="flex items-baseline justify-between gap-3">
+                <h3 className="font-black text-[#03045E]">Referral Rewards</h3>
+                <span className="text-sm font-black text-[#0077B6] shrink-0">
+                  {stat(rewardsTotal ?? vipStatus?.total_rewards_usdt)} USDT total
+                </span>
+              </div>
+              {rewards === null ? (
+                <p className="text-sm text-gray-500 mt-3">Loading rewards...</p>
+              ) : rewardsError ? (
+                <p className="text-sm text-red-600 mt-3">
+                  Rewards unavailable: {rewardsError}
+                </p>
+              ) : rewards.length === 0 ? (
+                <p className="text-sm text-gray-500 mt-3">
+                  No referral rewards yet. When someone in your team buys
+                  a VIP package, your reward will appear here.
+                </p>
+              ) : (
+                <ul className="divide-y divide-gray-100 mt-1">
+                  {rewards.map((reward) => (
+                    <li
+                      key={reward.id}
+                      className="py-3 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-sm text-gray-800 truncate">
+                          {reward.referred_email_masked}
+                        </div>
+                        <div className="text-xs text-gray-400">
+                          VIP{reward.level} package ·{' '}
+                          {new Date(reward.created_at)
+                            .toLocaleDateString('en-US')}
+                          {reward.status === 'reversed' && reward.reversed_at
+                            ? ` · reversed ${new Date(reward.reversed_at)
+                                .toLocaleDateString('en-US')}`
+                            : ''}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className={`font-black text-sm ${
+                          reward.status === 'reversed'
+                            ? 'text-gray-400 line-through'
+                            : 'text-[#0077B6]'}`}>
+                          +{stat(reward.amount_usdt)} USDT
+                        </div>
+                        <span className={`inline-block text-[10px] font-black uppercase px-2 py-0.5 rounded-full mt-0.5 ${
+                          reward.status === 'reversed'
+                            ? 'bg-gray-100 text-gray-500'
+                            : 'bg-[#CAF0F8] text-[#03045E]'}`}>
+                          {reward.status}
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
         )}
 

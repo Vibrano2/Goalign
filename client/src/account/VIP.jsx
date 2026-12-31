@@ -265,21 +265,29 @@ const VIP = () => {
         ) : (
           <>
             {/* Current limits */}
-            <div className="bg-white rounded-xl shadow-md p-4 mb-6 grid grid-cols-2 text-center">
-              <div>
-                <div className="font-black text-lg">
-                  {status?.daily_transfer_limit != null
-                    ? fmt(status.daily_transfer_limit) : '0'}
+            <div className="bg-white rounded-xl shadow-md p-4 mb-6">
+              <div className="grid grid-cols-2 text-center">
+                <div>
+                  <div className="font-black text-lg text-[#03045E]">
+                    {status?.daily_transfer_limit != null
+                      ? fmt(status.daily_transfer_limit) : '0'} USDT
+                  </div>
+                  <div className="text-xs text-gray-500">Daily transfer limit</div>
                 </div>
-                <div className="text-xs text-gray-500">Daily transfer limit</div>
-              </div>
-              <div>
-                <div className="font-black text-lg">
-                  {status?.monthly_transfer_limit != null
-                    ? fmt(status.monthly_transfer_limit) : '0'}
+                <div>
+                  <div className="font-black text-lg text-[#03045E]">
+                    {status?.monthly_transfer_limit != null
+                      ? fmt(status.monthly_transfer_limit) : '0'} USDT
+                  </div>
+                  <div className="text-xs text-gray-500">Monthly transfer limit</div>
                 </div>
-                <div className="text-xs text-gray-500">Monthly transfer limit</div>
               </div>
+              <p className="text-xs text-gray-500 text-center mt-3 leading-relaxed">
+                Your VIP{currentLevel} limits are enforced on USDT
+                internal transfers only. Other assets are not counted.
+                VIP0 (no package) limits are 100 USDT daily and
+                1,000 USDT monthly.
+              </p>
             </div>
 
             <div className="flex items-center space-x-1 mb-3">
@@ -308,8 +316,8 @@ const VIP = () => {
                           V{pkg.level}
                         </span>
                         <span className="text-[11px] leading-relaxed opacity-80">
-                          Daily transfer limit: {fmt(pkg.daily_transfer_limit)}<br />
-                          Monthly transfer limit: {fmt(pkg.monthly_transfer_limit)}<br />
+                          Daily USDT transfer limit: {fmt(pkg.daily_transfer_limit)} USDT<br />
+                          Monthly USDT transfer limit: {fmt(pkg.monthly_transfer_limit)} USDT<br />
                           Valid date: {pkg.validity_days} days
                           {isCurrent && (
                             <span className="block font-bold">Current package</span>
@@ -339,7 +347,9 @@ const VIP = () => {
               you tap Upgrade now. Your VIP level stays active for the valid
               days shown on the package, then returns to VIP0 unless you
               activate again. Buying the same or a higher package resets the
-              validity period. Transfer limits shown are your package limits.
+              validity period. Package transfer limits are enforced on
+              USDT internal transfers only; other assets are not counted
+              toward them.
             </p>
 
             <div className="bg-white rounded-xl shadow-md p-4 mt-4 space-y-3">

@@ -77,6 +77,8 @@ const Wallet = () => {
   const [transferTo, setTransferTo] = useState('futures');
   const [transferAmount, setTransferAmount] = useState('');
   const [isTransferring, setIsTransferring] = useState(false);
+  const [vipStatus, setVipStatus] = useState(null);
+  const [transferError, setTransferError] = useState('');
 
   // Shared balance calculation (same hook Profile and Home use):
   // amounts from /api/wallet/balances, live CoinGecko prices.
@@ -108,6 +110,29 @@ const Wallet = () => {
     if (activeTab === 'Transaction History' && user) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       fetchWithdrawals();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, user]);
+
+  // USDT internal transfer limit usage for the transfer form, same
+  // VIP status endpoint Profile and VIP use. If it cannot load, the
+  // form still works and a blocked transfer surfaces the remaining
+  // amounts from the error response.
+  const fetchVipStatus = async () => {
+    if (!user) return;
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/vip/status/${user.dbId || user.uid}`);
+      if (res.ok) setVipStatus(await res.json());
+    } catch (err) {
+      console.error('Failed to fetch VIP status', err);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'Transfer' && user) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      fetchVipStatus();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, user]);
@@ -588,6 +613,7 @@ const Wallet = () => {
       return;
     }
 
+    setTransferError('');
     setIsTransferring(true);
     try {
       const res = await fetch(`${API_BASE_URL}/api/wallet/transfer`, {
@@ -604,16 +630,37 @@ const Wallet = () => {
           idempotency_key: crypto.randomUUID ? crypto.randomUUID() : `xfer_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        setTransferError('');
         alert(data.message || `Successfully transferred ${transferAmount} ${transferAsset} from ${transferFrom.toUpperCase()} to ${transferTo.toUpperCase()}!`);
         setTransferAmount('');
         reload();
+        fetchVipStatus();
+      } else if (data.code === 'transfer_limit_exceeded') {
+        // Blocked by the VIP USDT limit: show what is left and
+        // refresh the remaining amounts shown in the form.
+        const daily = formatAmount(Number(data.daily_remaining));
+        const monthly = formatAmount(Number(data.monthly_remaining));
+        setTransferError(
+          `${data.error || 'USDT transfer limit exceeded.'} ` +
+          `Remaining: ${daily} USDT today, ${monthly} USDT this month.`
+        );
+        setVipStatus((prev) => (prev?.transfer_usage
+          ? {
+              ...prev,
+              transfer_usage: {
+                ...prev.transfer_usage,
+                daily_remaining: data.daily_remaining,
+                monthly_remaining: data.monthly_remaining,
+              },
+            }
+          : prev));
       } else {
-        alert(`Transfer Failed: ${data.error || 'Server error'}`);
+        setTransferError(data.error || 'Transfer failed. Server error.');
       }
     } catch (err) {
-      alert('Network Error');
+      setTransferError('Network error. Please try again.');
       console.error(err);
     }
     setIsTransferring(false);
@@ -669,7 +716,7 @@ const Wallet = () => {
             <label className="block text-sm font-medium text-secondary mb-1">Select Coin</label>
             <select
               value={transferAsset}
-              onChange={(e) => setTransferAsset(e.target.value)}
+              onChange={(e) => { setTransferAsset(e.target.value); setTransferError(''); }}
               className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-secondary font-bold min-w-0"
             >
               <option value="USDT">USDT (Tether)</option>
@@ -678,6 +725,37 @@ const Wallet = () => {
               <option value="SOL">SOL (Solana)</option>
             </select>
           </div>
+
+          {transferAsset === 'USDT' && vipStatus?.transfer_usage ? (
+            <div className="bg-[#CAF0F8] border border-[#90E0EF] rounded-lg p-4 text-sm space-y-1">
+              <div className="flex justify-between gap-3">
+                <span className="text-[#03045E] font-semibold">
+                  Daily USDT limit remaining
+                </span>
+                <span className="font-black text-[#0077B6] shrink-0">
+                  {formatAmount(Number(vipStatus.transfer_usage.daily_remaining))} USDT
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-[#03045E] font-semibold">
+                  Monthly USDT limit remaining
+                </span>
+                <span className="font-black text-[#0077B6] shrink-0">
+                  {formatAmount(Number(vipStatus.transfer_usage.monthly_remaining))} USDT
+                </span>
+              </div>
+              <p className="text-xs text-[#03045E] pt-1">
+                VIP{vipStatus.vip_level ?? 0} limits apply to USDT
+                internal transfers only. Other assets are not counted.
+                Usage resets on UTC boundaries.
+              </p>
+            </div>
+          ) : transferAsset !== 'USDT' ? (
+            <p className="text-xs text-secondary">
+              Transfer limits apply to USDT internal transfers only.{' '}
+              {transferAsset} transfers are not counted toward them.
+            </p>
+          ) : null}
 
           <div>
             <div className="flex justify-between items-center gap-3 mb-1 min-w-0">
@@ -726,6 +804,15 @@ const Wallet = () => {
               <span className="font-medium text-primary">Instant</span>
             </div>
           </div>
+
+          {transferError && (
+            <div
+              role="alert"
+              className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg px-4 py-3"
+            >
+              {transferError}
+            </div>
+          )}
 
           <button
             onClick={handleTransferSubmit}

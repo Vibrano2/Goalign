@@ -6,7 +6,7 @@ from django.utils.html import format_html
 from django.urls import reverse
 from .models import (
     AccountSecurity, GoalignProfile, GoalignAccount, MemberProfile,
-    VipActivation,
+    ReferralReward, VipActivation,
 )
 from django.db import transaction
 from apps.audit.export import export_as_csv_action
@@ -309,6 +309,37 @@ class VipActivationAdmin(ReadOnlyAdmin):
     def account_email(self, obj):
         return obj.account.email if obj.account_id else '-'
     account_email.short_description = 'Account'
+
+
+@admin.register(ReferralReward)
+class ReferralRewardAdmin(ReadOnlyAdmin):
+    # Money record: view/export only. Reversal runs through the
+    # reverse_referral_reward management command on package refund.
+    list_display = (
+        'created_at', 'referrer_email', 'referred_email',
+        'amount_usdt', 'status',
+    )
+    list_filter = ('status', 'created_at')
+    search_fields = (
+        'referrer__email', 'referred__email', 'ledger_reference')
+    readonly_fields = (
+        'id', 'activation', 'referrer', 'referred', 'amount_usdt',
+        'status', 'ledger_reference', 'reversal_reference',
+        'reversal_reason', 'created_at', 'reversed_at',
+    )
+    actions = [export_as_csv_action(
+        'Export Selected Referral Rewards to CSV',
+        fields=['id', 'referrer', 'referred', 'amount_usdt',
+                'status', 'created_at', 'reversed_at'],
+        filename_prefix='goaling_referral_rewards')]
+
+    def referrer_email(self, obj):
+        return obj.referrer.email if obj.referrer_id else '-'
+    referrer_email.short_description = 'Referrer'
+
+    def referred_email(self, obj):
+        return obj.referred.email if obj.referred_id else '-'
+    referred_email.short_description = 'Referred'
 
 
 @admin.register(AccountSecurity)

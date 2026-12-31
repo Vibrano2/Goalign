@@ -21,9 +21,11 @@ from apps.authentication.permissions import (
 from apps.authentication.member import (
     VIP_PACKAGES, VIP_TAKER_FEES, apply_vip_expiry,
     check_safe_password, ensure_member_profile, mask_email,
-    vip_status_payload,
+    pay_referral_reward, total_rewards_usdt, vip_status_payload,
 )
-from apps.authentication.models import MemberProfile, VipActivation
+from apps.authentication.models import (
+    MemberProfile, ReferralReward, VipActivation,
+)
 from apps.authentication.services import mock_finance_enabled
 from apps.authentication.verification import step_up_error
 from apps.payments.validation import parse_amount
@@ -1547,6 +1549,10 @@ class VIPUpgradeView(APIView):
                     ledger_reference=reference,
                     expires_at=expires_at,
                 )
+                # Referrer earns 10% of the package price, same
+                # transaction: activation and reward commit together
+                # or not at all. Idempotent per activation.
+                pay_referral_reward(activation)
                 account.vip_level = target_level
                 account.save(update_fields=['vip_level', 'updated_at'])
                 profile.vip_source = 'activation'
@@ -1616,6 +1622,35 @@ class VIPTeamView(APIView):
                 'vip_level': max(0, min(int(m.account.vip_level or 0), 8)),
                 'joined_at': m.created_at.isoformat(),
             } for m in members],
+        }, status=status.HTTP_200_OK)
+
+
+class VIPRewardsView(APIView):
+    """GET /api/vip/rewards: own referral reward history, newest
+    first. Amounts are real ledger-backed payments; reversed rows
+    stay visible with their status."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        account, error = require_own_account(request)
+        if error:
+            return error
+        rewards = (ReferralReward.objects
+                   .select_related('referred', 'activation')
+                   .filter(referrer=account)[:100])
+        return Response({
+            'total_rewards_usdt': str(total_rewards_usdt(account)),
+            'rewards': [{
+                'id': r.id,
+                'amount_usdt': str(r.amount_usdt),
+                'status': r.status,
+                'level': r.activation.level,
+                'referred_email_masked': mask_email(r.referred.email),
+                'created_at': r.created_at.isoformat(),
+                'reversed_at': (r.reversed_at.isoformat()
+                                if r.reversed_at else None),
+            } for r in rewards],
         }, status=status.HTTP_200_OK)
 
 

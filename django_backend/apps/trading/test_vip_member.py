@@ -75,7 +75,9 @@ class VipMemberTests(TestCase):
         self.assertEqual(Decimal(res.data['usdt_spot_available']),
                          Decimal('1000'))
         self.assertFalse(res.data['has_safe_password'])
-        self.assertIsNone(res.data['daily_transfer_limit'])
+        # VIP0 owner defaults 2026-12-31: $100/day, $1,000/month.
+        self.assertEqual(res.data['daily_transfer_limit'], '100')
+        self.assertEqual(res.data['monthly_transfer_limit'], '1000')
 
     def test_upgrade_without_safe_password_charges_nothing(self):
         res = self.upgrade()

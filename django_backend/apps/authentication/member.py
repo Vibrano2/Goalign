@@ -3,10 +3,18 @@
 One place for the V1-V8 package catalogue, referral codes, the safe
 (fund) password check with lockout, paid-VIP expiry, and the real
 Mine-page stats. Prices/limits/validity are the owner-supplied
-screenshot values; transfer limits are display-only this phase.
+screenshot values.
+
+Transfer limits + referral rewards (owner defaults 2026-12-31):
+internal USDT transfers (spot/futures/earn) count toward the daily
+and monthly package limits, UTC calendar reset, VIP0 is $100/day
+and $1,000/month. Other assets are not counted (no reliable USD
+valuation is wired into the transfer path, so the rule is USDT-only
+and stated in the UI). Referrer earns 10% of a referred user's VIP
+package price in USDT spot, one level, reversed on refund.
 """
 import secrets
-from datetime import timedelta
+from datetime import datetime, time, timedelta, timezone as dt_timezone
 from decimal import Decimal
 
 from django.contrib.auth.hashers import check_password
@@ -14,7 +22,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from .models import MemberProfile, VipActivation
+from .models import MemberProfile, ReferralReward, VipActivation
 
 # level: (price_usdt, daily_limit, monthly_limit, validity_days)
 VIP_PACKAGES = {
@@ -34,6 +42,13 @@ VIP_TAKER_FEES = [
     Decimal('0.0006'), Decimal('0.0004'), Decimal('0.0002'),
     Decimal('0.0002'), Decimal('0.0002'), Decimal('0.0002'),
 ]
+
+# VIP0 (no package): owner default 2026-12-31.
+VIP0_DAILY_LIMIT = Decimal('100')
+VIP0_MONTHLY_LIMIT = Decimal('1000')
+
+# Referrer share of a referred user's VIP package price.
+REFERRAL_REWARD_RATE = Decimal('0.10')
 
 SAFE_MAX_ATTEMPTS = 5
 SAFE_LOCKOUT = timedelta(minutes=15)
@@ -203,12 +218,181 @@ def total_earnings_usdt(account):
     return total or Decimal('0')
 
 
+def transfer_limits(level):
+    """(daily, monthly) USDT internal-transfer limits for a level.
+    Admin-granted VIP uses its level's package limits; expired paid
+    VIP has already fallen to level 0 via apply_vip_expiry."""
+    level = max(0, min(int(level or 0), 8))
+    if level in VIP_PACKAGES:
+        _price, daily, monthly, _validity = VIP_PACKAGES[level]
+        return daily, monthly
+    return VIP0_DAILY_LIMIT, VIP0_MONTHLY_LIMIT
+
+
+def _utc_window_starts(now=None):
+    now = now or timezone.now()
+    now_utc = now.astimezone(dt_timezone.utc)
+    day_start = datetime.combine(
+        now_utc.date(), time.min, tzinfo=dt_timezone.utc)
+    month_start = day_start.replace(day=1)
+    return day_start, month_start
+
+
+def transfer_usage_usdt(account, now=None):
+    """USDT internal transfers already made today / this month (UTC),
+    from the double-entry ledger debit side. Replays of an
+    idempotent transfer post no new ledger row, so they never
+    double-count."""
+    from apps.ledger.models import LedgerEntry
+    day_start, month_start = _utc_window_starts(now)
+    base = LedgerEntry.objects.filter(
+        user_id=account.id, asset='USDT', direction='debit',
+        ledger_transaction__transaction_type='INTERNAL_ACCOUNT_TRANSFER',
+        ledger_transaction__created_at__gte=month_start)
+    monthly = base.aggregate(total=Sum('amount'))['total'] or Decimal('0')
+    daily = base.filter(
+        ledger_transaction__created_at__gte=day_start).aggregate(
+            total=Sum('amount'))['total'] or Decimal('0')
+    return daily, monthly
+
+
+def transfer_limit_state(account, now=None):
+    daily_limit, monthly_limit = transfer_limits(account.vip_level)
+    daily_used, monthly_used = transfer_usage_usdt(account, now=now)
+    return {
+        'asset': 'USDT',
+        'daily_limit': daily_limit,
+        'monthly_limit': monthly_limit,
+        'daily_used': daily_used,
+        'monthly_used': monthly_used,
+        'daily_remaining': max(Decimal('0'), daily_limit - daily_used),
+        'monthly_remaining': max(
+            Decimal('0'), monthly_limit - monthly_used),
+    }
+
+
+class TransferLimitExceeded(Exception):
+    def __init__(self, state):
+        self.state = state
+        super().__init__('Transfer limit exceeded.')
+
+
+def enforce_transfer_limit(account, asset, amount, now=None):
+    """Raise TransferLimitExceeded if a USDT internal transfer would
+    pass the daily or monthly limit. No partial transfers.
+
+    Race safety: caller must hold the account's MemberProfile row
+    lock (select_for_update) inside the same transaction as the
+    ledger post, so concurrent transfers for one account serialize
+    and usage re-reads include every committed predecessor.
+    Non-USDT assets are not counted (USDT-only rule, see module
+    docstring) and always pass.
+    """
+    if str(asset).upper() != 'USDT':
+        return None
+    state = transfer_limit_state(account, now=now)
+    if (amount > state['daily_remaining']
+            or amount > state['monthly_remaining']):
+        raise TransferLimitExceeded(state)
+    return state
+
+
+def total_rewards_usdt(account):
+    """Net referral rewards actually paid (reversed excluded)."""
+    total = ReferralReward.objects.filter(
+        referrer=account, status=ReferralReward.STATUS_PAID).aggregate(
+            total=Sum('amount_usdt'))['total']
+    return total or Decimal('0')
+
+
+def pay_referral_reward(activation):
+    """Pay the referrer 10% of the package price, USDT spot, inside
+    the caller's transaction. Returns the reward or None (no
+    referrer, or self-referral). Idempotent per activation: the
+    OneToOne row plus a deterministic ledger reference mean a retry
+    returns the original reward and never pays twice."""
+    profile = MemberProfile.objects.filter(
+        account_id=activation.account_id).first()
+    if profile is None or not profile.referred_by_id:
+        return None
+    if profile.referred_by_id == activation.account_id:
+        return None
+    existing = ReferralReward.objects.filter(
+        activation=activation).first()
+    if existing is not None:
+        return existing
+    amount = (activation.price_usdt * REFERRAL_REWARD_RATE).quantize(
+        Decimal('0.00000001'))
+    if amount <= 0:
+        return None
+    from apps.ledger.services import post_ledger_transaction
+    reference = f'REFERRAL_REWARD_{activation.id}'
+    post_ledger_transaction(
+        reference_id=reference,
+        transaction_type='REFERRAL_REWARD',
+        description=(
+            f'Referral reward: 10% of VIP{activation.level} package'),
+        entries=[
+            {'user': None, 'account_type': 'system_referral_rewards',
+             'asset': 'USDT', 'direction': 'debit', 'amount': amount},
+            {'user': profile.referred_by, 'account_type': 'spot',
+             'asset': 'USDT', 'direction': 'credit', 'amount': amount},
+        ],
+    )
+    return ReferralReward.objects.create(
+        activation=activation,
+        referrer_id=profile.referred_by_id,
+        referred_id=activation.account_id,
+        amount_usdt=amount,
+        status=ReferralReward.STATUS_PAID,
+        ledger_reference=reference,
+    )
+
+
+def reverse_referral_reward(activation, reason=''):
+    """Reverse a paid reward when its activation is refunded.
+    Debits the referrer's USDT spot back to the system expense
+    account. Idempotent: an already-reversed (or absent) reward is
+    returned unchanged. Raises InsufficientFunds if the referrer no
+    longer holds the USDT, so an admin sees the block instead of a
+    silent negative balance."""
+    with transaction.atomic():
+        reward = (ReferralReward.objects.select_for_update()
+                  .filter(activation=activation).first())
+        if reward is None or reward.status == ReferralReward.STATUS_REVERSED:
+            return reward
+        from apps.ledger.services import post_ledger_transaction
+        reference = f'REFERRAL_REWARD_REVERSAL_{activation.id}'
+        post_ledger_transaction(
+            reference_id=reference,
+            transaction_type='REFERRAL_REWARD_REVERSAL',
+            description='Referral reward reversed: VIP package refunded',
+            entries=[
+                {'user': reward.referrer, 'account_type': 'spot',
+                 'asset': 'USDT', 'direction': 'debit',
+                 'amount': reward.amount_usdt},
+                {'user': None,
+                 'account_type': 'system_referral_rewards',
+                 'asset': 'USDT', 'direction': 'credit',
+                 'amount': reward.amount_usdt},
+            ],
+        )
+        reward.status = ReferralReward.STATUS_REVERSED
+        reward.reversal_reference = reference
+        reward.reversal_reason = str(reason or '')[:255]
+        reward.reversed_at = timezone.now()
+        reward.save(update_fields=[
+            'status', 'reversal_reference', 'reversal_reason',
+            'reversed_at'])
+        return reward
+
+
 def vip_status_payload(account):
     """Full Mine/VIP status. Keeps legacy vip_level/taker_fee_rate."""
     account = apply_vip_expiry(account)
     profile = ensure_member_profile(account)
     level = max(0, min(int(account.vip_level or 0), 8))
-    current = package_payload(level) if level in VIP_PACKAGES else None
+    usage = transfer_limit_state(account)
     return {
         'vip_level': level,
         'taker_fee_rate': str(VIP_TAKER_FEES[level]),
@@ -218,15 +402,22 @@ def vip_status_payload(account):
         'referral_code': profile.referral_code,
         'has_safe_password': bool(profile.safe_password_hash),
         'usdt_spot_available': str(usdt_spot_available(account)),
-        'daily_transfer_limit': (current['daily_transfer_limit']
-                                 if current else None),
-        'monthly_transfer_limit': (current['monthly_transfer_limit']
-                                   if current else None),
+        'daily_transfer_limit': str(usage['daily_limit']),
+        'monthly_transfer_limit': str(usage['monthly_limit']),
+        # Enforced on internal USDT transfers, UTC calendar reset.
+        # Other assets are not counted.
+        'transfer_usage': {
+            'asset': 'USDT',
+            'daily_used': str(usage['daily_used']),
+            'monthly_used': str(usage['monthly_used']),
+            'daily_remaining': str(usage['daily_remaining']),
+            'monthly_remaining': str(usage['monthly_remaining']),
+            'resets': 'UTC',
+        },
         'packages': [package_payload(lvl) for lvl in sorted(VIP_PACKAGES)],
-        # Mine stats with a real source. Rewards have no system yet,
-        # so the honest value is 0.
         'total_earnings_usdt': str(total_earnings_usdt(account)),
-        'total_rewards_usdt': '0',
+        'total_rewards_usdt': str(total_rewards_usdt(account)),
+        'referral_reward_rate': str(REFERRAL_REWARD_RATE),
         'team_count': MemberProfile.objects.filter(
             referred_by=account).count(),
     }

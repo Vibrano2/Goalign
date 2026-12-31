@@ -135,6 +135,7 @@ class VipActivation(models.Model):
     STATUS_ACTIVE = 'active'
     STATUS_EXPIRED = 'expired'
     STATUS_SUPERSEDED = 'superseded'
+    STATUS_REFUNDED = 'refunded'
 
     account = models.ForeignKey(
         GoalignAccount,
@@ -162,6 +163,54 @@ class VipActivation(models.Model):
 
     def __str__(self):
         return f"VIP{self.level} account={self.account_id} {self.status}"
+
+
+class ReferralReward(models.Model):
+    """10% of a referred user's VIP package price, paid in USDT spot
+    to the referrer on activation (owner defaults 2026-12-31).
+
+    One row per activation (unique), so a retried purchase can never
+    pay twice. Reversed (never deleted) when the activation is
+    refunded/reversed by an admin.
+    """
+
+    STATUS_PAID = 'paid'
+    STATUS_REVERSED = 'reversed'
+
+    activation = models.OneToOneField(
+        VipActivation,
+        on_delete=models.CASCADE,
+        related_name='referral_reward',
+        db_constraint=False,
+    )
+    referrer = models.ForeignKey(
+        GoalignAccount,
+        on_delete=models.CASCADE,
+        related_name='referral_rewards',
+        db_constraint=False,
+    )
+    referred = models.ForeignKey(
+        GoalignAccount,
+        on_delete=models.CASCADE,
+        related_name='referral_rewards_generated',
+        db_constraint=False,
+    )
+    amount_usdt = models.DecimalField(max_digits=30, decimal_places=8)
+    status = models.CharField(max_length=20, default=STATUS_PAID)
+    ledger_reference = models.CharField(max_length=255, blank=True, default='')
+    reversal_reference = models.CharField(
+        max_length=255, blank=True, default='')
+    reversal_reason = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    reversed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'referral_rewards'
+        ordering = ('-created_at', '-id')
+
+    def __str__(self):
+        return (f"reward {self.amount_usdt} USDT to "
+                f"account={self.referrer_id} {self.status}")
 
 
 class OtpDispatchEvent(models.Model):

@@ -9,7 +9,11 @@ from rest_framework.permissions import IsAuthenticated
 from django.db import IntegrityError, transaction
 
 from apps.wallets.models import Balance, WithdrawalRequest
-from apps.authentication.models import GoalignAccount
+from apps.authentication.models import GoalignAccount, MemberProfile
+from apps.authentication.member import (
+    TransferLimitExceeded, apply_vip_expiry, ensure_member_profile,
+    enforce_transfer_limit,
+)
 from apps.authentication.identity import require_own_account
 from apps.authentication.permissions import IsEmailVerifiedForWrite
 from apps.authentication.services import ensure_starter_balances, mock_finance_enabled
@@ -480,8 +484,17 @@ class WalletTransferView(APIView):
         replay = replay_or_conflict()
         if replay is not None:
             return replay
+        # Expired paid VIP falls to VIP0 limits before checking.
+        account = apply_vip_expiry(account)
+        ensure_member_profile(account)
         try:
             with transaction.atomic():
+                # Serialize this account's transfers: the profile row
+                # lock makes limit usage re-reads race-safe, and the
+                # ledger post below commits in the same transaction.
+                MemberProfile.objects.select_for_update().get(
+                    account=account)
+                enforce_transfer_limit(account, asset, amount)
                 post_ledger_transaction(
                     reference_id=reference_id,
                     transaction_type='INTERNAL_ACCOUNT_TRANSFER',
@@ -505,6 +518,20 @@ class WalletTransferView(APIView):
                         'reference_id': reference_id,
                     },
                 )
+        except TransferLimitExceeded as exc:
+            state = exc.state
+            return Response(
+                {'error': (
+                    'Transfer limit reached. You can still transfer '
+                    f"{state['daily_remaining']} USDT today and "
+                    f"{state['monthly_remaining']} USDT this month "
+                    '(UTC). Upgrade VIP for higher limits.'),
+                 'code': 'transfer_limit_exceeded',
+                 'daily_remaining': str(state['daily_remaining']),
+                 'monthly_remaining': str(state['monthly_remaining']),
+                 'daily_limit': str(state['daily_limit']),
+                 'monthly_limit': str(state['monthly_limit'])},
+                status=status.HTTP_400_BAD_REQUEST)
         except InsufficientFunds:
             return Response(
                 {'error': f'Insufficient {asset} available in '
