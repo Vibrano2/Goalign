@@ -56,6 +56,7 @@ from rest_framework.test import APIClient
 
 from apps.audit.services import record_admin_action, sanitize_metadata
 from apps.authentication.models import AccountSecurity, GoalignAccount
+from apps.authentication.test_helpers import enrol_totp, totp_code
 from apps.trading.models import KYCApplication
 from apps.wallets.models import WithdrawalRequest
 
@@ -88,6 +89,7 @@ class AdminAuditLogApiTests(TestCase):
         self.admin_id = self.admin['user']['id']
         self.target_id = self.target['user']['id']
         GoalignAccount.objects.filter(id=self.admin_id).update(is_admin=True)
+        enrol_totp(self.admin_id)
         self.client.credentials(
             HTTP_AUTHORIZATION=f"Bearer {self.admin['access']}",
             HTTP_USER_AGENT='AuditTestAgent/1.0',
@@ -112,7 +114,7 @@ class AdminAuditLogApiTests(TestCase):
             f'/api/admin/user/{self.target_id}/fund',
             {'asset': 'USDT', 'amount': '250.5',
              'reason': 'Audit test credit',
-             'idempotency_key': 'audit-fund-1'}, format='json',
+             'idempotency_key': 'audit-fund-1', 'totp_code': totp_code()}, format='json',
         )
         self.assertEqual(response.status_code, 200, response.data)
         entry = self.only_entry('ADMIN_FUND_USER')
@@ -124,7 +126,7 @@ class AdminAuditLogApiTests(TestCase):
     def test_vip_change_is_logged_with_before_after(self):
         response = self.client.post(
             f'/api/admin/user/{self.target_id}/vip',
-            {'vip_level': 3}, format='json',
+            {'vip_level': 3, 'totp_code': totp_code()}, format='json',
         )
         self.assertEqual(response.status_code, 200, response.data)
         entry = self.only_entry('ADMIN_VIP_CHANGE')
@@ -136,7 +138,7 @@ class AdminAuditLogApiTests(TestCase):
         GoalignAccount.objects.filter(id=self.target_id).update(kyc_status='pending')
         response = self.client.post(
             f'/api/admin/user/{self.target_id}/kyc',
-            {'kyc_status': 'rejected', 'reason': 'Blurry document'},
+            {'kyc_status': 'rejected', 'reason': 'Blurry document', 'totp_code': totp_code()},
             format='json',
         )
         self.assertEqual(response.status_code, 200, response.data)
@@ -157,7 +159,7 @@ class AdminAuditLogApiTests(TestCase):
         wd = self._withdrawal('audit-wd-approve')
         response = self.client.post(
             f'/api/admin/withdrawals/{wd.withdrawal_uuid}/approve',
-            {'provider_txid': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'}, format='json',
+            {'provider_txid': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'totp_code': totp_code()}, format='json',
         )
         self.assertEqual(response.status_code, 200, response.data)
         entry = self.only_entry('WITHDRAWAL_APPROVED')
@@ -173,7 +175,7 @@ class AdminAuditLogApiTests(TestCase):
         wd = self._withdrawal('audit-wd-reject')
         response = self.client.post(
             f'/api/admin/withdrawals/{wd.withdrawal_uuid}/reject',
-            {'reason': 'Compliance check failed'}, format='json',
+            {'reason': 'Compliance check failed', 'totp_code': totp_code()}, format='json',
         )
         self.assertEqual(response.status_code, 200, response.data)
         entry = self.only_entry('WITHDRAWAL_REJECTED')
@@ -204,11 +206,11 @@ class AdminAuditLogApiTests(TestCase):
     def test_audit_log_endpoint_filters_and_paginates(self):
         self.client.post(
             f'/api/admin/user/{self.target_id}/vip',
-            {'vip_level': 2}, format='json',
+            {'vip_level': 2, 'totp_code': totp_code()}, format='json',
         )
         self.client.post(
             f'/api/admin/user/{self.target_id}/kyc',
-            {'kyc_status': 'verified'}, format='json',
+            {'kyc_status': 'verified', 'totp_code': totp_code()}, format='json',
         )
         response = self.client.get('/api/admin/audit-log')
         self.assertEqual(response.status_code, 200, response.data)
@@ -252,7 +254,7 @@ class AdminAuditLogApiTests(TestCase):
             f'/api/admin/user/{self.target_id}/fund',
             {'asset': 'DOGE', 'amount': '10',
              'reason': 'Audit test credit',
-             'idempotency_key': 'audit-fund-doge'}, format='json',
+             'idempotency_key': 'audit-fund-doge', 'totp_code': totp_code()}, format='json',
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(AuditLog.objects.count(), 0)
@@ -298,8 +300,9 @@ class DjangoAdminAuditTests(TestCase):
         self.staff.groups.add(group)
         # Sensitive Django-admin actions fail closed unless the
         # session resolves to a Goaling admin account.
-        GoalignAccount.objects.create(
+        staff_account = GoalignAccount.objects.create(
             email='django-admin@example.com', is_admin=True)
+        enrol_totp(staff_account.id)
         self.client.force_login(self.staff)
         self.target = GoalignAccount.objects.create(
             email='django-target@example.com', kyc_status='pending',
@@ -313,6 +316,7 @@ class DjangoAdminAuditTests(TestCase):
         )
         response = self.client.post('/admin/api/kyc-action/', {
             'application_id': application.id, 'action': 'approve',
+            'totp_code': totp_code(),
         })
         self.assertEqual(response.status_code, 302)
         entry = AuditLog.objects.get(action='KYC_APPROVED')
@@ -332,6 +336,7 @@ class DjangoAdminAuditTests(TestCase):
         # No txid: refused, nothing logged, still pending.
         self.client.post('/admin/api/withdrawal-action/', {
             'withdrawal_uuid': str(wd.withdrawal_uuid), 'action': 'approve',
+            'totp_code': totp_code(),
         })
         wd.refresh_from_db()
         self.assertEqual(wd.status, 'pending')
@@ -340,6 +345,7 @@ class DjangoAdminAuditTests(TestCase):
         self.client.post('/admin/api/withdrawal-action/', {
             'withdrawal_uuid': str(wd.withdrawal_uuid), 'action': 'approve',
             'provider_txid': 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+            'totp_code': totp_code(),
         })
         wd.refresh_from_db()
         self.assertEqual(wd.status, 'completed')

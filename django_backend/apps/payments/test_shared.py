@@ -11,6 +11,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from apps.authentication.models import AccountSecurity, GoalignAccount
+from apps.authentication.test_helpers import enrol_totp, totp_code
 from apps.payments.manual_deposits import scan_deposit_addresses
 from apps.payments.models import (
     DepositAddressConfig, DepositAddressPool, ManualDeposit)
@@ -197,13 +198,15 @@ class SharedDepositTests(TestCase):
         self.assertEqual(usdt['address'], pool_address)
 
 
-    def make_admin(self):
-        admin = register(self.client, 'shared-admin@example.com')
+    def make_admin(self, email='shared-admin@example.com'):
+        admin = register(self.client, email)
         GoalignAccount.objects.filter(
             id=admin['user']['id']).update(is_admin=True)
+        enrol_totp(admin['user']['id'])
         return admin
 
     def admin_action(self, admin, dep_id, action, **body):
+        body.setdefault('totp_code', totp_code())
         self.auth(admin)
         return self.client.post(
             f'/api/admin/deposits/manual/{dep_id}/{action}',
@@ -238,38 +241,66 @@ class SharedDepositTests(TestCase):
         self.assertFalse(dep.credited)
         self.assertEqual(self.balance(), Decimal('0.5'))
 
-    def test_admin_approve_no_txid_credits_admin_amount_once(self):
+    def test_admin_approve_no_txid_maker_checker_credits_once(self):
         admin = self.make_admin()
+        second = self.make_admin('shared-admin2@example.com')
         dep_id = self.submit(
             tx_reference='198915', amount='0.5',
             proof_note='Investment').data['deposit']['id']
-        # Amount still required and must be > 0.
+        # Amount and reason required; nothing credits on first.
         self.assertEqual(self.admin_action(
             admin, dep_id, 'approve').status_code, 400)
         self.assertEqual(self.admin_action(
             admin, dep_id, 'approve',
-            verified_amount='0').status_code, 400)
-        # No txid: credits admin-entered amount.
+            verified_amount='0.45').status_code, 400)
         response = self.admin_action(
-            admin, dep_id, 'approve', verified_amount='0.45')
-        self.assertEqual(response.status_code, 200, response.data)
+            admin, dep_id, 'approve', verified_amount='0.45',
+            admin_note='Checked wallet, payment received')
+        self.assertEqual(response.status_code, 202, response.data)
         dep = ManualDeposit.objects.get(id=dep_id)
+        self.assertFalse(dep.credited)
+        self.assertEqual(dep.status, 'pending')
+        self.assertEqual(
+            dep.verification_status, 'awaiting_second_approval')
+        self.assertEqual(self.balance(), Decimal('0.5'))
+        # Same admin cannot be the second approver.
+        response = self.admin_action(
+            admin, dep_id, 'approve', verified_amount='0.45',
+            admin_note='Second approval by same admin')
+        self.assertEqual(response.status_code, 409, response.data)
+        # Second admin, different amount: blocked.
+        response = self.admin_action(
+            second, dep_id, 'approve', verified_amount='0.44',
+            admin_note='Amount mismatch check')
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual(self.balance(), Decimal('0.5'))
+        # Second distinct admin, same amount: credits once.
+        response = self.admin_action(
+            second, dep_id, 'approve', verified_amount='0.45',
+            admin_note='Confirmed in wallet')
+        self.assertEqual(response.status_code, 200, response.data)
+        dep.refresh_from_db()
         self.assertTrue(dep.credited)
         self.assertEqual(dep.status, 'approved')
         self.assertEqual(dep.verification_status, 'admin_approved')
         self.assertEqual(dep.verified_amount, Decimal('0.45'))
         self.assertEqual(self.balance(), Decimal('0.95'))
         from apps.audit.models import AuditLog
+        first = AuditLog.objects.get(
+            action='MANUAL_DEPOSIT_NO_TXID_FIRST_APPROVAL')
+        self.assertFalse(first.metadata['credited'])
         log = AuditLog.objects.get(
             action='MANUAL_DEPOSIT_ADMIN_APPROVED_NO_TXID')
         self.assertTrue(log.metadata['no_txid'])
-        self.assertEqual(log.metadata['claimed_amount'], '0.50000000')
-        self.assertEqual(log.metadata['credited_amount'], '0.45000000')
+        self.assertTrue(log.metadata['maker_checker'])
         self.assertEqual(
-            log.metadata['admin_id'], admin['user']['id'])
+            log.metadata['first_approver_id'], admin['user']['id'])
+        self.assertEqual(log.metadata['admin_id'], second['user']['id'])
+        self.assertEqual(log.metadata['credited_amount'], '0.45000000')
         # Double approve: no double credit.
         response = self.admin_action(
-            admin, dep_id, 'approve', verified_amount='0.45')
+            second, dep_id, 'approve', verified_amount='0.45',
+            admin_note='Again')
         self.assertEqual(response.status_code, 409, response.data)
         self.assertEqual(self.balance(), Decimal('0.95'))
 
@@ -278,8 +309,10 @@ class SharedDepositTests(TestCase):
             tx_reference='', amount='0.5').data['deposit']['id']
         GoalignAccount.objects.filter(
             id=self.user['user']['id']).update(is_admin=True)
+        enrol_totp(self.user['user']['id'])
         response = self.admin_action(
-            self.user, dep_id, 'approve', verified_amount='0.5')
+            self.user, dep_id, 'approve', verified_amount='0.5',
+            admin_note='Self approval attempt')
         self.assertEqual(response.status_code, 403, response.data)
         dep = ManualDeposit.objects.get(id=dep_id)
         self.assertFalse(dep.credited)
@@ -347,6 +380,7 @@ class SharedDepositTests(TestCase):
         # Depositor is not admin; make them admin and try self-approve.
         GoalignAccount.objects.filter(
             id=self.user['user']['id']).update(is_admin=True)
+        enrol_totp(self.user['user']['id'])
         response = self.admin_action(
             self.user, dep_id, 'approve', verified_amount='0.5',
             tx_reference=TX1)

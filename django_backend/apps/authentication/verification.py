@@ -388,17 +388,35 @@ def revoke_all_refresh_tokens(user):
 
 # ------------------------------------------------------------ step-up
 
-def step_up_error(request, account, *, require_email_verified=False):
+TOTP_ENROLMENT_MESSAGE = (
+    'Authenticator app (2FA) enrolment is required before admin '
+    'money actions. Sign in at admin.goaling.us with the admin '
+    'account, open Mine, then Security, and enable two-factor '
+    'authentication. The superadmin (gadwaytech) resolves to the '
+    'same admin account, so one enrolment covers both hosts. '
+    'There is no bypass: money actions stay blocked until '
+    'enrolment is complete.')
+
+
+def step_up_error(request, account, *, require_email_verified=False,
+                  require_totp_enrolled=False):
     """Gate a sensitive action on email verification / TOTP step-up.
 
     Returns an error Response, or None if the action may proceed.
-    TOTP is required (field: totp_code) only when the account has 2FA
-    enabled; email verification, when required, applies to everyone so
-    withdrawals cannot go to an unverified identity. Existing users
-    verify via POST /api/auth/email/send-otp + verify-otp (Profile
-    security panel) and can then withdraw.
+    For ordinary users TOTP is required (field: totp_code) only when
+    the account has 2FA enabled. Admin money actions pass
+    ``require_totp_enrolled=True``: an admin who has not enrolled an
+    authenticator is blocked outright (code
+    ``totp_enrollment_required``) instead of acting on a password
+    alone, and an enrolled admin must present a fresh code.
     """
     sec = get_security(account)
+    if require_totp_enrolled and not (sec and sec.totp_enabled):
+        return Response(
+            {'error': TOTP_ENROLMENT_MESSAGE,
+             'code': 'totp_enrollment_required'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
     if require_email_verified and not (sec and sec.email_verified):
         return Response(
             {'error': 'Verify your email address before withdrawing. '

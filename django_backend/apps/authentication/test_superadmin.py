@@ -21,6 +21,7 @@ from apps.payments.models import (
 from apps.trading.models import KYCApplication, Order
 from apps.wallets.models import Balance, WithdrawalRequest
 from config.admin_site import super_admin_site
+from apps.authentication.test_helpers import enrol_totp, totp_code
 
 SECRET_MARKER = 'SECRET-MARKER-DO-NOT-RENDER'
 
@@ -38,6 +39,7 @@ class SuperadminFixTests(TestCase):
         group, _ = Group.objects.get_or_create(name='SUPERADMIN')
         self.superuser.groups.add(group)
         self.client = Client()
+        enrol_totp(self.admin_account.id)
         self.client.force_login(self.superuser)
 
     def make_deposit(self, account=None, **overrides):
@@ -167,7 +169,7 @@ class SuperadminFixTests(TestCase):
             Decimal(metrics['platform_revenue']),
             Decimal(metrics['trade_fees']) + Decimal('50'))
 
-    def test_deposit_queue_approve_credits_and_audits(self):
+    def test_deposit_queue_approve_maker_checker_credits(self):
         deposit = self.make_deposit()
         Balance.objects.create(
             user_id=self.account.id, asset='BTC', account_type='spot',
@@ -179,9 +181,37 @@ class SuperadminFixTests(TestCase):
                 'action': 'approve',
                 'verified_amount': '0.5',
                 'reason': 'Checked wallet',
+                'totp_code': totp_code(),
                 'next': '/admin/deposits-queue/',
             })
         self.assertEqual(response.status_code, 302)
+        deposit.refresh_from_db()
+        # First approval only: nothing credited yet.
+        self.assertEqual(deposit.status, 'pending')
+        self.assertFalse(deposit.credited)
+        self.assertEqual(
+            deposit.verification_status, 'awaiting_second_approval')
+        # Same admin again: blocked.
+        self.client.post(
+            '/admin/api/deposit-action/', {
+                'deposit_id': str(deposit.id),
+                'action': 'approve',
+                'verified_amount': '0.5',
+                'reason': 'Second by same admin',
+                'totp_code': totp_code(),
+                'next': '/admin/deposits-queue/',
+            })
+        deposit.refresh_from_db()
+        self.assertFalse(deposit.credited)
+        # Second distinct admin credits through the same service.
+        second = GoalignAccount.objects.create(
+            email='admin2@goaling.us', is_admin=True)
+        from apps.payments.manual_deposits import approve_manual_deposit
+        dep, err, status_code = approve_manual_deposit(
+            deposit.id, second, note='Confirmed in wallet',
+            verified_amount='0.5')
+        self.assertIsNone(err)
+        self.assertEqual(status_code, 200)
         deposit.refresh_from_db()
         self.assertEqual(deposit.status, 'approved')
         self.assertTrue(deposit.credited)
@@ -189,7 +219,7 @@ class SuperadminFixTests(TestCase):
             user_id=self.account.id, asset='BTC', account_type='spot')
         self.assertEqual(balance.available, Decimal('0.5'))
         self.assertTrue(AuditLog.objects.filter(
-            action='MANUAL_DEPOSIT_ADMIN_APPROVED_NO_TXID').exists())
+            action='MANUAL_DEPOSIT_NO_TXID_FIRST_APPROVAL').exists())
 
     def test_deposit_queue_self_approval_blocked(self):
         deposit = self.make_deposit(account=self.admin_account)
@@ -198,6 +228,8 @@ class SuperadminFixTests(TestCase):
                 'deposit_id': str(deposit.id),
                 'action': 'approve',
                 'verified_amount': '0.5',
+                'reason': 'Self approval attempt',
+                'totp_code': totp_code(),
                 'next': '/admin/deposits-queue/',
             })
         self.assertEqual(response.status_code, 302)
@@ -209,13 +241,15 @@ class SuperadminFixTests(TestCase):
         deposit = self.make_deposit()
         self.client.post('/admin/api/deposit-action/', {
             'deposit_id': str(deposit.id), 'action': 'reject',
-            'reason': '', 'next': '/admin/deposits-queue/',
+            'reason': '', 'totp_code': totp_code(),
+            'next': '/admin/deposits-queue/',
         })
         deposit.refresh_from_db()
         self.assertEqual(deposit.status, 'pending')
         self.client.post('/admin/api/deposit-action/', {
             'deposit_id': str(deposit.id), 'action': 'reject',
             'reason': 'No payment received',
+            'totp_code': totp_code(),
             'next': '/admin/deposits-queue/',
         })
         deposit.refresh_from_db()
@@ -240,7 +274,8 @@ class SuperadminFixTests(TestCase):
         self.assertEqual(self.account.vip_level, 0)
 
         response = self.client.post(
-            url, {**base, 'change_reason': 'Owner approved upgrade'})
+            url, {**base, 'change_reason': 'Owner approved upgrade',
+                  'totp_code': totp_code()})
         self.assertEqual(response.status_code, 302)
         self.account.refresh_from_db()
         self.assertEqual(self.account.vip_level, 3)

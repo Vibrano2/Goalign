@@ -10,6 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.authentication.models import AccountSecurity, GoalignAccount
+from apps.authentication.test_helpers import enrol_totp, totp_code
 from apps.trading.models import Order, P2PAd, P2POrder, Stake
 from apps.wallets.models import Balance
 
@@ -301,13 +302,14 @@ class P2PEscrowTests(TestCase):
             username='p2p-admin', email='p2p-admin@example.com',
             password=PASSWORD, is_staff=True)
         staff.groups.add(Group.objects.get_or_create(name='ADMIN')[0])
-        GoalignAccount.objects.get_or_create(
+        staff_account, _ = GoalignAccount.objects.get_or_create(
             email=staff.email, defaults={'is_admin': True})
+        enrol_totp(staff_account.id)
         admin_client = Client()
         admin_client.force_login(staff)
         admin_client.post('/admin/api/p2p-dispute-action/', {
             'order_id': order.id, 'action': 'release_to_buyer',
-            'reason': 'paid',
+            'reason': 'paid', 'totp_code': totp_code(),
         })
         order.refresh_from_db()
         self.assertEqual(order.status, 'completed')
@@ -319,6 +321,7 @@ class P2PEscrowTests(TestCase):
         # Releasing again does not pay twice.
         admin_client.post('/admin/api/p2p-dispute-action/', {
             'order_id': order.id, 'action': 'release_to_buyer',
+            'totp_code': totp_code(),
         })
         self.assertEqual(balance(self.buyer_id).available, Decimal('200'))
 
@@ -328,12 +331,14 @@ class P2PEscrowTests(TestCase):
             username='p2p-admin2', email='p2p-admin2@example.com',
             password=PASSWORD, is_staff=True)
         staff.groups.add(Group.objects.get_or_create(name='ADMIN')[0])
-        GoalignAccount.objects.get_or_create(
+        staff_account, _ = GoalignAccount.objects.get_or_create(
             email=staff.email, defaults={'is_admin': True})
+        enrol_totp(staff_account.id)
         admin_client = Client()
         admin_client.force_login(staff)
         admin_client.post('/admin/api/p2p-dispute-action/', {
             'order_id': order_id, 'action': 'refund_to_seller',
+            'totp_code': totp_code(),
         })
         order = P2POrder.objects.get(id=order_id)
         self.assertEqual(order.status, 'canceled')
@@ -354,12 +359,14 @@ class P2PEscrowTests(TestCase):
             username='p2p-admin3', email='p2p-admin3@example.com',
             password=PASSWORD, is_staff=True)
         staff.groups.add(Group.objects.get_or_create(name='ADMIN')[0])
-        GoalignAccount.objects.get_or_create(
+        staff_account, _ = GoalignAccount.objects.get_or_create(
             email=staff.email, defaults={'is_admin': True})
+        enrol_totp(staff_account.id)
         admin_client = Client()
         admin_client.force_login(staff)
         admin_client.post('/admin/api/p2p-dispute-action/', {
             'order_id': order.id, 'action': 'release_to_buyer',
+            'totp_code': totp_code(),
         })
         order.refresh_from_db()
         self.assertEqual(order.status, 'pending')

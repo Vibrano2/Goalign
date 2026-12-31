@@ -12,6 +12,7 @@ from rest_framework.test import APIClient
 
 from apps.audit.models import AuditLog
 from apps.authentication.models import AccountSecurity, GoalignAccount
+from apps.authentication.test_helpers import enrol_totp, totp_code
 from apps.ledger.models import LedgerTransaction
 from apps.payments.hd import base58check_encode
 from apps.payments.manual_deposits import verify_and_maybe_credit
@@ -64,6 +65,7 @@ class ManualDepositTests(TestCase):
         self.admin = register(self.client, 'dep-admin@example.com')
         GoalignAccount.objects.filter(
             id=self.admin['user']['id']).update(is_admin=True)
+        enrol_totp(self.admin['user']['id'])
         # Per-user address pool (no shared platform address anymore).
         DepositAddressPool.objects.create(
             asset='USDT', network='TRC20', address=TRON_ADDRESS)
@@ -85,6 +87,7 @@ class ManualDepositTests(TestCase):
             '/api/wallet/deposit/manual', body, format='json')
 
     def approve(self, deposit_id, tokens=None, **body):
+        body.setdefault('totp_code', totp_code())
         auth(self.client, tokens or self.admin)
         return self.client.post(
             f'/api/admin/deposits/manual/{deposit_id}/approve',
@@ -325,12 +328,14 @@ class DepositAddressConfigTests(TestCase):
         self.admin = register(self.client, 'addr-admin@example.com')
         GoalignAccount.objects.filter(
             id=self.admin['user']['id']).update(is_admin=True)
+        enrol_totp(self.admin['user']['id'])
         auth(self.client, self.admin)
 
     def save(self, **overrides):
         body = {
             'asset': 'USDT', 'network': 'TRC20',
             'address': TRON_ADDRESS, 'confirm_address': TRON_ADDRESS,
+            'totp_code': totp_code(),
         }
         body.update(overrides)
         return self.client.post(
@@ -360,7 +365,7 @@ class DepositAddressConfigTests(TestCase):
         config_id = self.save().data['address']['id']
         response = self.client.post(
             f'/api/admin/deposit-addresses/{config_id}/deactivate',
-            {}, format='json')
+            {'totp_code': totp_code()}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
         self.assertFalse(response.data['address']['is_active'])
         self.assertTrue(AuditLog.objects.filter(
@@ -377,7 +382,7 @@ class DepositAddressConfigTests(TestCase):
         auth(self.client, self.admin)
         response = self.client.post(
             f'/api/admin/deposit-addresses/{config_id}/reactivate',
-            {}, format='json')
+            {'totp_code': totp_code()}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
         self.assertTrue(response.data['address']['is_active'])
 

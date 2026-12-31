@@ -108,10 +108,11 @@ class AdminManualDepositListView(APIView):
 class AdminApproveManualDepositView(APIView):
     """POST /api/admin/deposits/manual/<uuid>/approve (admin only).
 
-    Admin validation: admin enters the actual received amount;
-    txid is optional for now (temporary). With a txid, crediting
-    requires on-chain verification (>= 3 confirmations, on-chain
-    amount); without one, the admin-entered amount credits.
+    Admin validation: admin enters the actual received amount.
+    With a txid, crediting requires on-chain verification
+    (>= 3 confirmations, on-chain amount). Without one,
+    maker-checker applies: first admin records amount + reason,
+    a second distinct admin approving the same amount credits.
     """
 
     permission_classes = [IsGoalignAdmin, IsEmailVerified]
@@ -138,14 +139,22 @@ class AdminApproveManualDepositView(APIView):
             tx_reference=tx_reference)
         if err:
             return Response({'error': err}, status=http_status)
-        return Response({
-            'message': (
-                ('Deposit approved and credited.'
+        if dep.verification_status == 'awaiting_second_approval':
+            message = (
+                'First approval recorded. Nothing has credited: '
+                'a second, different admin must approve the same '
+                'amount to credit this deposit.')
+        elif dep.credited:
+            message = (
+                'Deposit approved and credited.'
                 if dep.verification_status == 'admin_approved' else
                 'Deposit verified on-chain and credited.')
-                if dep.credited else
-                'Transaction verified; it will credit automatically '
-                'at 3 confirmations.'),
+        else:
+            message = (
+                'Transaction verified; it will credit '
+                'automatically at 3 confirmations.')
+        return Response({
+            'message': message,
             'deposit': serialize_manual_deposit(dep),
         }, status=http_status)
 
@@ -185,7 +194,8 @@ def _admin_step_up(request):
                       'so this action is blocked.',
              'code': 'admin_identity_unresolved'},
             status=status.HTTP_403_FORBIDDEN)
-    gate_error = step_up_error(request, admin_account)
+    gate_error = step_up_error(request, admin_account,
+                                  require_totp_enrolled=True)
     if gate_error:
         return admin_account, gate_error
     return admin_account, None

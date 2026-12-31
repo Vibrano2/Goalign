@@ -18,7 +18,9 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from apps.authentication.models import (
     AccountSecurity, GoalignAccount, GoalignProfile, VipActivation,
 )
-from apps.authentication.verification import check_totp, get_security
+from apps.authentication.verification import (
+    TOTP_ENROLMENT_MESSAGE, check_totp, get_security,
+)
 from apps.payments.manual_deposits import (
     approve_manual_deposit, reject_manual_deposit,
 )
@@ -103,13 +105,13 @@ class GoalingSuperAdminSite(admin.AdminSite):
         return default
 
     def _step_up_error(self, request, action_label):
-        """TOTP step-up for sensitive Django-admin actions.
+        """Mandatory TOTP step-up for Django-admin money actions.
 
         Returns an error message, or None to proceed. Fails closed
-        when the admin's Goaling account cannot be resolved (no
-        account means no 2FA state to check), and requires a valid
-        authenticator code when that account has 2FA enabled --
-        the same pattern deposit approval already used.
+        when the admin's Goaling account cannot be resolved, blocks
+        an admin who has not enrolled an authenticator outright
+        (no password-only money actions, no bypass), and requires
+        a fresh valid code from an enrolled admin.
         """
         admin_account = self._admin_account_for(request)
         if admin_account is None:
@@ -118,6 +120,8 @@ class GoalingSuperAdminSite(admin.AdminSite):
                 'action is blocked. Sign in with the Goaling admin '
                 'account and try again.')
         sec = get_security(admin_account)
+        if not (sec and sec.totp_enabled):
+            return TOTP_ENROLMENT_MESSAGE
         if sec and sec.totp_enabled:
             code = (request.POST.get('totp_code') or '').strip()
             if not code:
@@ -625,7 +629,7 @@ class GoalingSuperAdminSite(admin.AdminSite):
 
         # Exact same audited services as the React admin API:
         # self-approval blocked, supplied txid verified on-chain
-        # at 3 confirmations, no-txid temporary model unchanged.
+        # at 3 confirmations, no-txid maker-checker (two admins).
         if action == 'approve':
             dep, err, _status = approve_manual_deposit(
                 deposit_id, admin_account, note=note,
@@ -634,6 +638,12 @@ class GoalingSuperAdminSite(admin.AdminSite):
                 tx_reference=request.POST.get('tx_reference'))
             if err:
                 messages.error(request, err)
+            elif dep.verification_status == 'awaiting_second_approval':
+                messages.success(
+                    request,
+                    'First approval recorded. Nothing has '
+                    'credited: a second, different admin must '
+                    'approve the same amount.')
             elif dep.credited:
                 messages.success(
                     request,
@@ -921,6 +931,13 @@ class GoalingSuperAdminSite(admin.AdminSite):
         app_id = request.POST.get('application_id')
         action = request.POST.get('action') # 'approve' | 'reject'
         reason = request.POST.get('reason', '')
+        if action in ('approve', 'reject'):
+            step_up_error = self._step_up_error(
+                request, f'{action} a KYC application')
+            if step_up_error:
+                messages.error(request, step_up_error)
+                return redirect(self._safe_next(
+                    request, '/admin/kyc-queue/'))
 
         app = get_object_or_404(KYCApplication, id=app_id)
         account = app.user

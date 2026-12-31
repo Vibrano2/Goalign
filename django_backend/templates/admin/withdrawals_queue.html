@@ -100,7 +100,7 @@
                       <input type="hidden" name="action" value="approve">
                       <input type="hidden" name="next" value="{{ request.get_full_path }}">
                       <input type="text" name="provider_txid" required placeholder="Provider TxID (required)" aria-label="Provider transaction ID" style="padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); font-size: 12px;">
-                      <input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" name="totp_code" placeholder="2FA code (if enabled)" aria-label="Authenticator code, only if 2FA is enabled" style="padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); font-size: 12px; max-width: 150px;">
+                      <input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" name="totp_code" placeholder="Authenticator code (required)" aria-label="Authenticator code, required" required style="padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); font-size: 12px; max-width: 150px;">
                       <button type="submit" class="btn-sm success" onclick="return confirm('Authorize disbursement of {{ wd.amount|escapejs }} {{ wd.asset|escapejs }} to {{ wd.address|escapejs }}?')">Pay out</button>
                     </form>
                     <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ wd.withdrawal_uuid|escapejs }}', '{{ wd.amount|escapejs }} {{ wd.asset|escapejs }} ({{ wd.user.email|escapejs }})')">Reject & Refund</button>

@@ -251,7 +251,7 @@ export default function AdminManualDepositsPanel() {
         </select>
         <input value={addrValue} onChange={(e) => setAddrValue(e.target.value)} placeholder="Wallet address" className="bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2 text-white" />
         <input value={addrConfirm} onChange={(e) => setAddrConfirm(e.target.value)} placeholder="Re-enter address to confirm" className="bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2 text-white" />
-        <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="Authenticator code (if 2FA enabled)" maxLength={6} inputMode="numeric" autoComplete="one-time-code" className="bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2 text-white font-mono" />
+        <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="Authenticator code (required for admins)" maxLength={6} inputMode="numeric" autoComplete="one-time-code" className="bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2 text-white font-mono" />
         <button type="submit" className="bg-[#00B4D8] text-slate-950 font-bold rounded-lg px-4 py-2 hover:opacity-90">
           Save Address ({addresses.length})
         </button>
@@ -396,7 +396,7 @@ export default function AdminManualDepositsPanel() {
                             <input type="text" value={formNote} onChange={(e) => setFormNote(e.target.value)} placeholder="e.g. No payment received" className="w-full bg-[#0D152D] border border-slate-700 rounded-lg px-3 py-2.5 text-white" />
                           </label>
                         )}
-                        <p className="text-slate-500 sm:col-span-2">Authenticator code (if 2FA enabled): use the code field at the top of this panel before confirming.</p>
+                        <p className="text-slate-500 sm:col-span-2">Authenticator code (required for admins): use the code field at the top of this panel before confirming.</p>
                         {formError && (
                           <div className="sm:col-span-2 text-red-300 bg-red-500/10 border border-red-500/40 rounded-lg px-3 py-2 font-medium">{formError}</div>
                         )}

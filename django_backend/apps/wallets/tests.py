@@ -4,6 +4,7 @@ from django.db import connection, transaction, IntegrityError
 from django.contrib.auth import get_user_model
 from apps.wallets.models import WithdrawalRequest, Balance
 from apps.ledger.services import lock_funds, post_ledger_transaction
+from apps.authentication.test_helpers import enrol_totp, totp_code
 
 User = get_user_model()
 
@@ -116,6 +117,7 @@ class WithdrawalIntegrityTests(TestCase):
         self.admin = self._register('wd-admin@example.com')
         GoalignAccount.objects.filter(
             id=self.admin['user']['id']).update(is_admin=True)
+        enrol_totp(self.admin['user']['id'])
         self.account_id = self.user['user']['id']
         AccountSecurity.objects.update_or_create(
             account_id=self.account_id,
@@ -148,6 +150,7 @@ class WithdrawalIntegrityTests(TestCase):
         return self.client.post('/api/wallet/withdraw', body, format='json')
 
     def _admin_action(self, wd_uuid, action, **body):
+        body.setdefault('totp_code', totp_code())
         self._auth(self.admin)
         return self.client.post(
             f'/api/admin/withdrawals/{wd_uuid}/{action}', body,
@@ -158,6 +161,9 @@ class WithdrawalIntegrityTests(TestCase):
             username='wd-django-admin', email='wd-django@example.com',
             password=WD_PASSWORD, is_staff=True)
         staff.groups.add(Group.objects.get_or_create(name='ADMIN')[0])
+        staff_account, _ = GoalignAccount.objects.get_or_create(
+            email=staff.email, defaults={'is_admin': True})
+        enrol_totp(staff_account.id)
         client = Client()
         client.force_login(staff)
         return client
@@ -191,6 +197,7 @@ class WithdrawalIntegrityTests(TestCase):
         # Django admin rejects again -> refused, no second refund.
         self._django_admin_client().post('/admin/api/withdrawal-action/', {
             'withdrawal_uuid': wd_uuid, 'action': 'reject',
+            'totp_code': totp_code(),
         })
         # React approve after reject -> conflict, not paid + refunded.
         response = self._admin_action(

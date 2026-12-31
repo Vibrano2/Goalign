@@ -81,6 +81,38 @@ def _grace_hours():
         return 72
 
 
+# No-txid approval is maker-checker only. Single-admin approval
+# (the old temporary model) no longer exists in code: there is no
+# flag that restores it. DEPOSIT_NO_TXID_MODE=disabled turns the
+# no-txid path off entirely; any other value keeps maker-checker.
+NO_TXID_CAPS = {
+    'BTC': Decimal('1'), 'ETH': Decimal('50'),
+    'USDT': Decimal('100000'), 'USDC': Decimal('100000'),
+    'PYUSD': Decimal('100000'), 'SOL': Decimal('5000'),
+    'BNB': Decimal('500'), 'XRP': Decimal('100000'),
+    'DOGE': Decimal('1000000'), 'LTC': Decimal('5000'),
+    'ADA': Decimal('500000'), 'TRX': Decimal('1000000'),
+    'LINK': Decimal('50000'), 'SHIB': Decimal('1000000000'),
+}
+
+
+def no_txid_mode():
+    return os.environ.get(
+        'DEPOSIT_NO_TXID_MODE', 'maker_checker').strip().lower()
+
+
+def no_txid_cap(asset):
+    raw = os.environ.get(f'DEPOSIT_NO_TXID_CAP_{asset}')
+    if raw:
+        try:
+            cap = Decimal(raw)
+            if cap > 0:
+                return cap
+        except Exception:
+            pass
+    return NO_TXID_CAPS.get(asset, Decimal('0'))
+
+
 def resolve_deposit_channel(account, asset, network):
     """Channel for one pair: per-user, shared, or unavailable.
 
@@ -187,6 +219,14 @@ def serialize_manual_deposit(dep):
         'reviewed_by': dep.reviewed_by,
         'reviewed_at': dep.reviewed_at.isoformat() if dep.reviewed_at else None,
         'credited': dep.credited,
+        'no_txid_first_approver_email': (
+            dep.no_txid_first_approver_email or None),
+        'no_txid_first_amount': (
+            str(dep.no_txid_first_amount)
+            if dep.no_txid_first_amount is not None else None),
+        'no_txid_first_at': (
+            dep.no_txid_first_at.isoformat()
+            if dep.no_txid_first_at else None),
         'created_at': dep.created_at.isoformat() if dep.created_at else None,
     }
 
@@ -516,10 +556,12 @@ def approve_manual_deposit(deposit_id, admin_account, note='',
                            tx_reference=None):
     """Admin validation of a deposit.
 
-    Temporary owner decision (until fully ready): for deposits in
-    admin review, the admin may approve with the actual received
-    amount alone -- no txid required -- and that amount is
-    credited atomically, audit-logged with a no-txid flag. A
+    No-txid approval is maker-checker: a first admin records the
+    actual received amount and a reason (nothing credits), then a
+    second, distinct admin approving the same amount credits it,
+    audit-logged with both identities. Single-admin approval no
+    longer exists; DEPOSIT_NO_TXID_MODE=disabled removes the path
+    entirely and per-asset caps bound the amount. A
     deposit whose verification FAILED (proven not to pay the
     destination, already claimed, ...) can never take the no-txid
     path: the admin must supply a txid that verifies on-chain.
@@ -555,8 +597,23 @@ def approve_manual_deposit(deposit_id, admin_account, note='',
             'cannot be approved without a transaction ID. Supply '
             'the real transaction ID so it can be verified, or '
             'reject the deposit.'), 409
-    if dep.verification_status == 'admin_review' and not admin_txid:
-        # Temporary: approve on admin-entered amount alone.
+    if dep.verification_status in (
+            'admin_review', 'awaiting_second_approval') \
+            and not admin_txid:
+        # Maker-checker: first admin records amount + reason and
+        # nothing credits; a second, distinct admin approving the
+        # same amount credits. Single-admin no-txid approval (the
+        # old temporary model) is gone and cannot be re-enabled.
+        if no_txid_mode() == 'disabled':
+            return None, (
+                'No-transaction-ID approval is disabled. Supply '
+                'the real transaction ID so the deposit can be '
+                'verified on-chain, or reject it.'), 409
+        if admin_account is None or \
+                getattr(admin_account, 'id', None) is None:
+            return None, (
+                'Your admin account could not be resolved, so '
+                'this approval is blocked.'), 403
         if admin_amount is None:
             return None, (
                 'Enter the actual amount received in the wallet.'), 400
@@ -565,20 +622,83 @@ def approve_manual_deposit(deposit_id, admin_account, note='',
         if credit_amount <= 0:
             return None, (
                 'Actual received amount must be greater than zero.'), 400
+        reason = str(note or '').strip()
+        if len(reason) < 3:
+            return None, (
+                'Enter a reason for approving without a '
+                'transaction ID. Both approving admins must '
+                'record one.'), 400
+        cap = no_txid_cap(dep.asset)
+        if cap <= 0 or credit_amount > cap:
+            return None, (
+                f'No-transaction-ID approval is capped at {cap} '
+                f'{dep.asset}. Supply the transaction ID for '
+                f'on-chain verification instead.'), 409
         with transaction.atomic():
             locked = (ManualDeposit.objects.select_for_update()
                       .get(id=dep.id))
             if locked.status != 'pending' or locked.credited:
                 return None, f'Deposit is already {locked.status}.', 409
-            if admin_account is not None and \
-                    getattr(admin_account, 'id', None) == locked.account_id:
+            if getattr(admin_account, 'id', None) == locked.account_id:
                 return None, 'You cannot approve your own deposit.', 403
             account = GoalignAccount.objects.get(id=locked.account_id)
+            if locked.no_txid_first_approver_id is None:
+                # First approval (maker): record only, no credit.
+                locked.verification_status = 'awaiting_second_approval'
+                locked.verification_reason = (
+                    'First no-transaction-ID approval recorded. '
+                    'Awaiting a second, different admin.')
+                locked.no_txid_first_approver_id = admin_account.id
+                locked.no_txid_first_approver_email = (
+                    getattr(admin_account, 'email', '') or '')
+                locked.no_txid_first_amount = credit_amount
+                locked.no_txid_first_reason = reason[
+                    :MAX_ADMIN_NOTE_LENGTH]
+                locked.no_txid_first_at = timezone.now()
+                locked.save(update_fields=[
+                    'verification_status', 'verification_reason',
+                    'no_txid_first_approver_id',
+                    'no_txid_first_approver_email',
+                    'no_txid_first_amount', 'no_txid_first_reason',
+                    'no_txid_first_at', 'updated_at'])
+                if request is not None:
+                    record_admin_action(
+                        request=request,
+                        action='MANUAL_DEPOSIT_NO_TXID_FIRST_APPROVAL',
+                        target_type='manual_deposit',
+                        target_identifier=str(locked.id),
+                        target_account=account,
+                        metadata={
+                            'admin_id': admin_account.id,
+                            'asset': locked.asset,
+                            'network': locked.network,
+                            'claimed_amount': str(locked.amount),
+                            'approved_amount': str(credit_amount),
+                            'reason': locked.no_txid_first_reason,
+                            'no_txid': True,
+                            'credited': False,
+                        })
+                return locked, None, 202
+            # Second approval (checker): must be a different admin
+            # approving exactly the recorded amount.
+            if locked.no_txid_first_approver_id == admin_account.id:
+                return None, (
+                    'A second, different admin must approve this '
+                    'deposit. The first approver cannot also be '
+                    'the second. If only one admin exists, supply '
+                    'the transaction ID for on-chain verification '
+                    'instead.'), 409
+            if locked.no_txid_first_amount != credit_amount:
+                return None, (
+                    'Second approval amount must match the first '
+                    f'approval amount '
+                    f'({locked.no_txid_first_amount} {locked.asset}). '
+                    'Reject and restart if the amount was wrong.'), 409
             post_ledger_transaction(
                 reference_id=f'MANUAL_DEP_{locked.id}',
                 transaction_type='MANUAL_DEPOSIT',
                 description=(
-                    f'Admin-approved {locked.asset} '
+                    f'Maker-checker approved {locked.asset} '
                     f'({locked.network}) deposit (no txid)'),
                 entries=[
                     {'user': account, 'account_type': 'spot',
@@ -595,12 +715,12 @@ def approve_manual_deposit(deposit_id, admin_account, note='',
             locked.verified_amount = credit_amount
             locked.verification_status = 'admin_approved'
             locked.verification_reason = (
-                'Approved by admin without transaction ID.')
-            locked.admin_note = str(note or '').strip()[
-                :MAX_ADMIN_NOTE_LENGTH]
+                'Approved without transaction ID by two '
+                'different admins (maker-checker).')
+            locked.admin_note = reason[:MAX_ADMIN_NOTE_LENGTH]
             locked.reviewed_by = (
                 getattr(admin_account, 'email', '')
-                or str(getattr(admin_account, 'id', 'admin')))
+                or str(admin_account.id))
             locked.reviewed_at = timezone.now()
             locked.save(update_fields=[
                 'status', 'credited', 'verified_amount',
@@ -615,13 +735,20 @@ def approve_manual_deposit(deposit_id, admin_account, note='',
                     target_identifier=str(locked.id),
                     target_account=account,
                     metadata={
-                        'admin_id': getattr(admin_account, 'id', None),
+                        'admin_id': admin_account.id,
+                        'first_approver_id':
+                            locked.no_txid_first_approver_id,
+                        'first_approver_email':
+                            locked.no_txid_first_approver_email,
+                        'first_reason': locked.no_txid_first_reason,
+                        'second_reason': reason,
                         'asset': locked.asset,
                         'network': locked.network,
                         'claimed_amount': str(locked.amount),
                         'admin_entered_amount': str(admin_amount),
                         'credited_amount': str(credit_amount),
                         'no_txid': True,
+                        'maker_checker': True,
                         'reference': locked.proof_note,
                         'user_submitted_reference': locked.tx_reference,
                     })

@@ -82,6 +82,7 @@
                       <input type="hidden" name="application_id" value="{{ app.id }}">
                       <input type="hidden" name="action" value="approve">
                       <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                      <input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" name="totp_code" placeholder="Authenticator code (required)" aria-label="Authenticator code, required" required style="padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); font-size: 12px; max-width: 170px;">
                       <button type="submit" class="btn-sm success" onclick="return confirm('Approve KYC application for {{ app.full_name|escapejs }}?')">Approve</button>
                     </form>
                     <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ app.id|escapejs }}', '{{ app.user.email|escapejs }}')">Reject</button>
@@ -122,6 +123,8 @@
 
       <div style="margin-bottom: 16px;">
         <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Operational Rejection Reason</label>
+        <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Authenticator Code (required)</label>
+        <input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" name="totp_code" required style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; margin-bottom: 16px;">
         <textarea name="reason" rows="3" required placeholder="e.g. Unreadable ID document / Expired passport / Information mismatch..." style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; font-family: inherit;"></textarea>
       </div>
 

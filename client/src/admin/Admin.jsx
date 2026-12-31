@@ -103,6 +103,10 @@ const Admin = () => {
   const [sort, setSort] = useState('newest');
   const [usersPage, setUsersPage] = useState(1);
   const [updatingVipId, setUpdatingVipId] = useState(null);
+  // Mandatory admin TOTP: every money action (withdrawal, fund,
+  // VIP, KYC) sends this code; unenrolled admins are blocked by
+  // the API with enrolment instructions. Cleared after each use.
+  const [totpCode, setTotpCode] = useState('');
 
   // Withdrawals tab
   const [withdrawals, setWithdrawals] = useState([]);
@@ -208,11 +212,12 @@ const Admin = () => {
     try {
       await adminFetch(`/api/admin/user/${internalId}/vip`, {
         method: 'POST',
-        body: JSON.stringify({ vip_level: parseInt(newLevel, 10) }),
+        body: JSON.stringify({ vip_level: parseInt(newLevel, 10), totp_code: totpCode.trim() }),
       });
       setUsers((prev) => prev.map((u) => (
         u.id === internalId ? { ...u, vip_level: parseInt(newLevel, 10) } : u
       )));
+      setTotpCode('');
       showToast(`VIP level updated to ${newLevel}.`);
     } catch (err) {
       showToast(err.message, 'error');
@@ -240,12 +245,13 @@ const Admin = () => {
     try {
       await adminFetch(`/api/admin/user/${target.id}/kyc`, {
         method: 'POST',
-        body: JSON.stringify({ kyc_status: status }),
+        body: JSON.stringify({ kyc_status: status, totp_code: totpCode.trim() }),
       });
       setUsers((prev) => prev.map((u) => (
         u.id === target.id ? { ...u, kyc_status: status } : u
       )));
       setKycModal({ open: false, user: null, application: undefined, busy: false });
+      setTotpCode('');
       showToast(status === 'verified' ? 'KYC approved.' : 'KYC rejected.');
       fetchStats();
     } catch (err) {
@@ -273,9 +279,11 @@ const Admin = () => {
           amount: fundModal.amount,
           reason: fundModal.reason.trim(),
           idempotency_key: fundModal.idempotencyKey,
+          totp_code: totpCode.trim(),
         }),
       });
       setFundModal({ open: false, userId: null, email: '', asset: 'USDT', amount: '', reason: '', idempotencyKey: '', busy: false, error: '' });
+      setTotpCode('');
       showToast(data.message || 'Funds added.');
       fetchUsers();
     } catch (err) {
@@ -293,14 +301,17 @@ const Admin = () => {
     setActingUuid(withdrawal.withdrawal_uuid);
     try {
       const body = action === 'approve'
-        ? { provider_txid: input.trim() }
-        : action === 'reject' ? { reason: input.trim() } : {};
+        ? { provider_txid: input.trim(), totp_code: totpCode.trim() }
+        : action === 'reject'
+          ? { reason: input.trim(), totp_code: totpCode.trim() }
+          : { totp_code: totpCode.trim() };
       const url = `/api/admin/withdrawals/${withdrawal.withdrawal_uuid}/${action}`;
       const data = await adminFetch(
         url,
         { method: 'POST', body: JSON.stringify(body) },
       );
       setConfirm(null);
+      setTotpCode('');
       showToast(data.message || `Withdrawal ${action}d.`);
       fetchWithdrawals();
       fetchStats();
@@ -384,7 +395,23 @@ const Admin = () => {
             >
               ↻ Refresh
             </button>
+            <label className="flex items-center gap-2 text-sm font-bold text-blue-100">
+              Authenticator code (required for money actions)
+              <input
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="6-digit code"
+                maxLength={6}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                aria-label="Authenticator code, required for admin money actions"
+                className="bg-[#0077B6] border border-[#00B4D8] rounded-lg px-3 py-2 text-white font-mono placeholder:text-[#CAF0F8] w-36"
+              />
+            </label>
           </div>
+          <p className="text-xs text-[#90E0EF] mt-3">
+            Admin two-factor authentication is mandatory: withdrawals, funding, VIP and KYC changes stay blocked until you enrol an authenticator app under Mine, then Security.
+          </p>
         </div>
       </div>
 

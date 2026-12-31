@@ -11,6 +11,9 @@ from .models import (
 from django.db import transaction
 from apps.audit.export import export_as_csv_action
 from apps.audit.services import ADMIN_VIP_CHANGE, kyc_action_name, record_admin_action
+from .verification import (
+    TOTP_ENROLMENT_MESSAGE, check_totp, get_security,
+)
 
 
 class ReadOnlyAdmin(admin.ModelAdmin):
@@ -29,6 +32,15 @@ class ReadOnlyAdmin(admin.ModelAdmin):
 class GoalignAccountAdminForm(forms.ModelForm):
     # A reason is required whenever VIP level, KYC status or the
     # admin flag changes; it is written into the audit metadata.
+    totp_code = forms.CharField(
+        required=False,
+        label='Authenticator code (required for VIP, KYC or admin change)',
+        help_text='Admin two-factor authentication is mandatory '
+                  'for these changes; there is no bypass.',
+        widget=forms.TextInput(attrs={
+            'inputmode': 'numeric', 'autocomplete': 'one-time-code',
+            'maxlength': '6'}),
+    )
     change_reason = forms.CharField(
         required=False,
         label='Reason for VIP, KYC or admin change',
@@ -57,7 +69,47 @@ class GoalignAccountAdminForm(forms.ModelForm):
                         'change_reason',
                         'Enter a reason for this VIP, KYC or '
                         'admin change.')
+                self._check_admin_totp(cleaned)
         return cleaned
+
+    def _check_admin_totp(self, cleaned):
+        # Mandatory TOTP for VIP/KYC/admin-flag edits, same rule as
+        # every other admin money action. The acting admin is
+        # resolved exactly like the superadmin queues: profile
+        # link first, then email (gadwaytech -> admin account).
+        request = getattr(self, '_request', None)
+        admin_account = None
+        if request is not None and request.user.is_authenticated:
+            profile = (GoalignProfile.objects.select_related('account')
+                       .filter(user=request.user).first())
+            if profile and profile.account_id:
+                admin_account = profile.account
+            elif request.user.email:
+                admin_account = GoalignAccount.objects.filter(
+                    email__iexact=request.user.email).first()
+        if admin_account is None:
+            self.add_error(
+                'totp_code',
+                'Your admin account could not be resolved, so '
+                'this change is blocked.')
+            return
+        sec = get_security(admin_account)
+        if not (sec and sec.totp_enabled):
+            self.add_error('totp_code', TOTP_ENROLMENT_MESSAGE)
+            return
+        code = (cleaned.get('totp_code') or '').strip()
+        if not code:
+            self.add_error(
+                'totp_code',
+                'Enter the 6-digit code from your authenticator '
+                'app to make this change.')
+            return
+        with transaction.atomic():
+            locked = (AccountSecurity.objects.select_for_update()
+                      .get(account=admin_account))
+            ok = check_totp(locked, code)
+        if not ok:
+            self.add_error('totp_code', 'Invalid authenticator code.')
 
 class GoalignProfileInline(admin.StackedInline):
     model = GoalignProfile
@@ -136,6 +188,16 @@ class GoalignAccountAdmin(admin.ModelAdmin):
         return "-"
     quick_actions.short_description = "Review Action"
 
+
+    def get_form(self, request, obj=None, **kwargs):
+        form_class = super().get_form(request, obj, **kwargs)
+
+        class RequestBoundForm(form_class):
+            def __init__(self, *args, **inner_kwargs):
+                super().__init__(*args, **inner_kwargs)
+                self._request = request
+
+        return RequestBoundForm
 
     def save_model(self, request, obj, form, change):
         # Audit VIP/KYC/admin-flag edits made through the change form,

@@ -79,7 +79,8 @@ def _admin_step_up(request):
                       'so this action is blocked.',
              'code': 'admin_identity_unresolved'},
             status=status.HTTP_403_FORBIDDEN)
-    return step_up_error(request, admin_account)
+    return step_up_error(request, admin_account,
+                             require_totp_enrolled=True)
 
 
 # ==============================================================================

@@ -45,6 +45,8 @@ class ManualDeposit(models.Model):
         ('failed', 'Verification failed'),
         ('admin_review', 'Pending admin review'),
         ('admin_approved', 'Approved by admin (no txid)'),
+        ('awaiting_second_approval',
+         'No-txid approval awaiting second admin'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -105,6 +107,17 @@ class ManualDeposit(models.Model):
     admin_note = models.TextField(blank=True, default='')
     reviewed_by = models.CharField(max_length=255, blank=True, default='')
     reviewed_at = models.DateTimeField(null=True, blank=True)
+    # Maker-checker state for no-txid approvals: the first admin
+    # records amount + reason here and nothing credits; a second,
+    # distinct admin must approve the same amount to credit.
+    no_txid_first_approver_id = models.BigIntegerField(
+        null=True, blank=True)
+    no_txid_first_approver_email = models.CharField(
+        max_length=255, blank=True, default='')
+    no_txid_first_amount = models.DecimalField(
+        max_digits=30, decimal_places=8, null=True, blank=True)
+    no_txid_first_reason = models.TextField(blank=True, default='')
+    no_txid_first_at = models.DateTimeField(null=True, blank=True)
     credited = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

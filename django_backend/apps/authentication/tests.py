@@ -14,6 +14,7 @@ from rest_framework.test import APIClient, APIRequestFactory
 from apps.authentication.models import (
     AccountSecurity, GoalignAccount, GoalignProfile,
 )
+from apps.authentication.test_helpers import enrol_totp, totp_code
 from apps.authentication.verification import _totp_at
 from apps.authentication.permissions import IsFinanceOperator, IsSuperAdmin
 
@@ -274,6 +275,7 @@ class ApiAuthorizationTests(TestCase):
         GoalignAccount.objects.filter(id=self.accounts['admin']).update(
             is_admin=True
         )
+        enrol_totp(self.accounts['admin'])
         mark_verified('admin@example.com')
         mark_verified('b@example.com')
         self.auth('admin')
@@ -321,6 +323,7 @@ class AdminDashboardApiTests(TestCase):
         GoalignAccount.objects.filter(id=self.accounts['admin']).update(
             is_admin=True
         )
+        enrol_totp(self.accounts['admin'])
         mark_verified('admin@example.com')
         mark_verified('b@example.com')
         self.client.credentials(
@@ -380,7 +383,7 @@ class AdminDashboardApiTests(TestCase):
     def test_admin_vip_and_kyc_accept_frontend_keys(self):
         target = self.accounts['a']
         response = self.client.post(
-            f'/api/admin/user/{target}/vip', {'level': 3}, format='json'
+            f'/api/admin/user/{target}/vip', {'level': 3, 'totp_code': totp_code()}, format='json'
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -388,7 +391,7 @@ class AdminDashboardApiTests(TestCase):
         )
         # Reject must reject (previously defaulted to 'verified').
         response = self.client.post(
-            f'/api/admin/user/{target}/kyc', {'status': 'rejected'},
+            f'/api/admin/user/{target}/kyc', {'status': 'rejected', 'totp_code': totp_code()},
             format='json',
         )
         self.assertEqual(response.status_code, 200)
@@ -397,7 +400,7 @@ class AdminDashboardApiTests(TestCase):
         )
         # Missing status is an error, never a silent approval.
         response = self.client.post(
-            f'/api/admin/user/{target}/kyc', {}, format='json'
+            f'/api/admin/user/{target}/kyc', {'totp_code': totp_code()}, format='json'
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(
@@ -407,7 +410,7 @@ class AdminDashboardApiTests(TestCase):
     def test_admin_fund_rejects_unsupported_asset(self):
         response = self.client.post(
             f"/api/admin/user/{self.accounts['a']}/fund",
-            {'asset': 'DOGE', 'amount': '10'},
+            {'asset': 'DOGE', 'amount': '10', 'totp_code': totp_code()},
             format='json',
         )
         self.assertEqual(response.status_code, 400)
@@ -437,14 +440,14 @@ class AdminDashboardApiTests(TestCase):
         # Approve without a txid is refused (no fabricated txids).
         response = self.client.post(
             f'/api/admin/withdrawals/{wd.withdrawal_uuid}/approve',
-            {}, format='json',
+            {'totp_code': totp_code()}, format='json',
         )
         self.assertEqual(response.status_code, 400)
         wd.refresh_from_db()
         self.assertEqual(wd.status, 'pending')
         response = self.client.post(
             f'/api/admin/withdrawals/{wd.withdrawal_uuid}/approve',
-            {'provider_txid': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}, format='json',
+            {'provider_txid': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'totp_code': totp_code()}, format='json',
         )
         self.assertEqual(response.status_code, 200)
         wd.refresh_from_db()
@@ -453,7 +456,7 @@ class AdminDashboardApiTests(TestCase):
         # Second action conflicts with a clear message.
         response = self.client.post(
             f'/api/admin/withdrawals/{wd.withdrawal_uuid}/reject',
-            {}, format='json',
+            {'totp_code': totp_code()}, format='json',
         )
         self.assertEqual(response.status_code, 409)
 
