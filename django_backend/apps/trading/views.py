@@ -1,4 +1,9 @@
+import base64
+import binascii
+import hashlib
+import re
 import uuid
+from datetime import date
 from decimal import Decimal
 import logging
 from datetime import timedelta
@@ -28,12 +33,13 @@ from .products import (
     PLEDGE_RATES, QUANTIFY_PLANS, SPOT_PAIRS, accrued_yield,
     capped_apy, mock_finance_gate, paper_price,
 )
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import F, Q
 
 from apps.authentication.models import GoalignAccount
 from apps.wallets.models import Balance, WithdrawalRequest
 from apps.wallets.views import resolve_goalign_account
+from apps.ledger.models import LedgerTransaction
 from apps.ledger.services import post_ledger_transaction, lock_funds, consume_locked_funds, unlock_funds, InsufficientFunds
 from apps.audit.models import AuditLog
 from apps.audit.services import (
@@ -62,12 +68,18 @@ def get_live_price(symbol):
 
 def _admin_step_up(request):
     """TOTP step-up for sensitive React-admin actions (audit H7):
-    required when the admin account has 2FA enabled. Group-only
-    admins without a Goalign account have no TOTP enrolled."""
+    required when the admin account has 2FA enabled. Fails closed
+    when the admin identity cannot be resolved to a Goalign
+    account: without an account there is no 2FA state to check,
+    so a group-only session must not move money."""
     admin_account, _ = require_own_account(request)
-    if admin_account is not None:
-        return step_up_error(request, admin_account)
-    return None
+    if admin_account is None:
+        return Response(
+            {'error': 'Your admin account could not be resolved, '
+                      'so this action is blocked.',
+             'code': 'admin_identity_unresolved'},
+            status=status.HTTP_403_FORBIDDEN)
+    return step_up_error(request, admin_account)
 
 
 # ==============================================================================
@@ -1269,31 +1281,109 @@ class KYCStatusView(APIView):
         return Response({'status': account.kyc_status}, status=status.HTTP_200_OK)
 
 
+# KYC document: raster image data URL only (no SVG/HTML, which
+# would be stored XSS in the admin review), decoded size capped
+# at the same 5MB the client enforces, magic bytes must match the
+# declared MIME type.
+KYC_MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
+_KYC_IMAGE_MAGIC = {
+    'image/png': (b'\x89PNG\r\n\x1a\n',),
+    'image/jpeg': (b'\xff\xd8\xff',),
+    'image/gif': (b'GIF87a', b'GIF89a'),
+    'image/webp': (b'RIFF',),  # + 'WEBP' at offset 8, checked below
+}
+_KYC_NAME_RE = re.compile(r"^[^\W\d_]+(?:[ .'-]+[^\W\d_]+)*\.?$", re.UNICODE)
+KYC_ID_TYPES = ('Passport', "Driver's License", 'National ID Card',
+                'ID Card')
+
+
+def _validate_kyc_submission(data):
+    """Return (cleaned dict, error message). No fake defaults:
+    every field must be supplied and plausible."""
+    full_name = str(
+        data.get('full_name') or data.get('fullName') or '').strip()
+    full_name = re.sub(r'\s+', ' ', full_name)
+    if (len(full_name) < 3 or len(full_name) > 100
+            or not _KYC_NAME_RE.match(full_name)):
+        return None, (
+            'Enter your full legal name (letters, spaces, hyphens '
+            'and apostrophes only).')
+    dob_raw = str(
+        data.get('date_of_birth') or data.get('dob') or '').strip()
+    try:
+        dob = date.fromisoformat(dob_raw)
+    except ValueError:
+        return None, 'Enter a valid date of birth (YYYY-MM-DD).'
+    today = date.today()
+    age = today.year - dob.year - (
+        (today.month, today.day) < (dob.month, dob.day))
+    if dob >= today or age < 18 or age > 120:
+        return None, (
+            'You must be at least 18 years old to complete KYC.')
+    address = str(data.get('address') or '').strip()
+    if len(address) < 8 or len(address) > 500:
+        return None, 'Enter your full residential address.'
+    id_type = str(
+        data.get('id_type') or data.get('idType') or 'ID Card').strip()
+    if id_type not in KYC_ID_TYPES:
+        return None, 'Choose a valid ID document type.'
+    id_doc = data.get('id_document') or data.get('idDocument')
+    if not isinstance(id_doc, str) or not id_doc.startswith('data:'):
+        return None, 'Upload a photo of your ID document.'
+    header, sep, payload = id_doc.partition(',')
+    if not sep or not header.lower().endswith(';base64'):
+        return None, 'ID document must be an uploaded image.'
+    mime = header[5:-7].strip().lower()
+    if mime not in _KYC_IMAGE_MAGIC:
+        return None, (
+            'ID document must be a PNG, JPEG, GIF or WebP image.')
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError):
+        return None, 'ID document image is corrupted. Re-upload it.'
+    if not raw or len(raw) > KYC_MAX_DOCUMENT_BYTES:
+        return None, 'ID document image must be at most 5MB.'
+    if mime == 'image/webp':
+        magic_ok = raw[:4] == b'RIFF' and raw[8:12] == b'WEBP'
+    else:
+        magic_ok = any(
+            raw.startswith(magic) for magic in _KYC_IMAGE_MAGIC[mime])
+    if not magic_ok:
+        return None, (
+            'ID document content does not match its image type.')
+    return {
+        'full_name': full_name,
+        'date_of_birth': dob,
+        'address': address,
+        'id_type': id_type,
+        'id_document_base64': id_doc,
+    }, None
+
+
 class KYCRequestView(APIView):
     permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
     def post(self, request):
         user_id = request.data.get('user_id') or request.data.get('userId')
-        full_name = request.data.get('full_name') or request.data.get('fullName')
-        dob = request.data.get('date_of_birth') or request.data.get('dob') or '2000-01-01'
-        address = request.data.get('address', 'N/A')
-        id_doc = request.data.get('id_document') or request.data.get('idDocument') or 'base64_doc_placeholder'
-
         account, error = require_own_account(request, user_id)
         if error:
             return error
+        if account.kyc_status == 'verified':
+            return Response(
+                {'error': 'Your identity is already verified.'},
+                status=status.HTTP_409_CONFLICT)
+        cleaned, validation_error = _validate_kyc_submission(
+            request.data)
+        if validation_error:
+            return Response(
+                {'error': validation_error},
+                status=status.HTTP_400_BAD_REQUEST)
 
-        KYCApplication.objects.update_or_create(
-            user=account,
-            defaults={
-                'full_name': full_name or account.display_name or 'Verified User',
-                'date_of_birth': dob,
-                'address': address,
-                'id_document_base64': id_doc
-            }
-        )
-        account.kyc_status = 'pending'
-        account.save()
+        with transaction.atomic():
+            KYCApplication.objects.update_or_create(
+                user=account, defaults=cleaned)
+            account.kyc_status = 'pending'
+            account.save(update_fields=['kyc_status', 'updated_at'])
 
         return Response({'message': 'KYC submission received and is under review', 'status': 'pending'}, status=status.HTTP_200_OK)
 
@@ -1745,8 +1835,16 @@ class AdminWithdrawalActionView(APIView):
         return Response({'message': 'Withdrawal rejected and funds refunded to user spot wallet', 'status': 'rejected'}, status=status.HTTP_200_OK)
 
 
-# Assets the wallet UI supports; admin funding is limited to these.
-ADMIN_FUND_ASSETS = ('USDT', 'BTC', 'ETH', 'SOL')
+# Assets the wallet UI supports; admin funding is limited to these,
+# with a hard per-action cap per asset (anti-fat-finger / blast
+# radius limit for a compromised admin session).
+ADMIN_FUND_CAPS = {
+    'USDT': Decimal('100000'),
+    'BTC': Decimal('1'),
+    'ETH': Decimal('50'),
+    'SOL': Decimal('5000'),
+}
+ADMIN_FUND_ASSETS = tuple(ADMIN_FUND_CAPS)
 
 
 class AdminFundUserView(APIView):
@@ -1756,46 +1854,125 @@ class AdminFundUserView(APIView):
         gate_error = _admin_step_up(request)
         if gate_error:
             return gate_error
+        admin_account, _ = require_own_account(request)
         account = resolve_goalign_account(userId)
         if not account:
             return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        if admin_account is not None and admin_account.id == account.id:
+            return Response(
+                {'error': 'You cannot fund your own account.'},
+                status=status.HTTP_403_FORBIDDEN)
 
-        asset = str(request.data.get('asset', 'USDT')).upper()
-        if asset not in ADMIN_FUND_ASSETS:
+        asset = str(request.data.get('asset') or 'USDT').strip().upper()
+        if asset not in ADMIN_FUND_CAPS:
             return Response(
                 {'error': f"Unsupported asset. Choose one of: {', '.join(ADMIN_FUND_ASSETS)}."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        reason = str(request.data.get('reason') or '').strip()
+        if len(reason) < 3 or len(reason) > 500:
+            return Response(
+                {'error': 'A reason (3-500 characters) is required '
+                          'to fund a user.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        idempotency_key = str(
+            request.data.get('idempotency_key')
+            or request.data.get('idempotencyKey') or '').strip()
+        if not idempotency_key or len(idempotency_key) > 255:
+            return Response(
+                {'error': 'Missing idempotency key. Reload and '
+                          'try again.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        if request.data.get('amount') in (None, ''):
+            return Response(
+                {'error': 'Amount is required.'},
+                status=status.HTTP_400_BAD_REQUEST)
         try:
-            amount = Decimal(str(request.data.get('amount', '1000')))
-            if amount <= 0 or amount.is_nan() or amount.is_infinite():
-                raise ValueError()
-        except Exception:
-            return Response({'error': 'Amount must be a positive number'}, status=status.HTTP_400_BAD_REQUEST)
+            # 8dp / finite / positive; the per-asset cap below is
+            # the binding maximum for manual funding.
+            amount = parse_amount(request.data.get('amount'))
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        cap = ADMIN_FUND_CAPS[asset]
+        if amount > cap:
+            return Response(
+                {'error': f'Amount exceeds the manual funding cap '
+                          f'of {cap} {asset} per action.'},
+                status=status.HTTP_400_BAD_REQUEST)
 
-        reference_id = f"ADMIN_FUND_{uuid.uuid4().hex[:12]}"
-        with transaction.atomic():
-            post_ledger_transaction(
-                reference_id=reference_id,
-                transaction_type='ADMIN_MANUAL_CREDIT',
-                description=f'Admin manual funding for {account.email}',
-                entries=[
-                    {'user': account, 'account_type': 'spot', 'asset': asset, 'direction': 'credit', 'amount': amount},
-                    {'user': None, 'account_type': 'system_deposits', 'asset': asset, 'direction': 'debit', 'amount': amount}
-                ]
-            )
-            record_admin_action(
-                request, ADMIN_FUND_USER, 'GoalignAccount', str(account.id),
-                target_account=account,
-                metadata={
-                    'source': 'react_admin_api',
-                    'amount': str(amount),
-                    'asset': asset,
-                    'account_type': 'spot',
+        # Deterministic ledger reference scoped to the acting admin:
+        # a retry/double-submit with the same key replays the
+        # original credit instead of minting twice (the unique
+        # reference_id constraint is the race backstop).
+        key_hash = hashlib.sha256(
+            idempotency_key.encode()).hexdigest()[:32]
+        reference_id = f'ADMIN_FUND_{admin_account.id}_{key_hash}'
+
+        def replay_or_conflict():
+            existing = LedgerTransaction.objects.filter(
+                reference_id=reference_id).first()
+            if existing is None:
+                return None
+            credit = existing.ledgerentry_set.filter(
+                direction='credit').first()
+            audit = AuditLog.objects.filter(
+                action=ADMIN_FUND_USER,
+                metadata__reference_id=reference_id).first()
+            if (credit is not None
+                    and credit.user_id == account.id
+                    and credit.asset == asset
+                    and credit.amount == amount
+                    and (audit is None
+                         or audit.metadata.get('reason') == reason)):
+                return Response({
+                    'message': f'Successfully credited {amount} '
+                               f'{asset} to user',
                     'reference_id': reference_id,
-                },
-            )
-        return Response({'message': f'Successfully credited {amount} {asset} to user'}, status=status.HTTP_200_OK)
+                    'idempotent_replay': True,
+                }, status=status.HTTP_200_OK)
+            return Response(
+                {'error': 'Idempotency key was already used with '
+                          'a different funding request.'},
+                status=status.HTTP_409_CONFLICT)
+
+        replay = replay_or_conflict()
+        if replay is not None:
+            return replay
+        try:
+            with transaction.atomic():
+                post_ledger_transaction(
+                    reference_id=reference_id,
+                    transaction_type='ADMIN_MANUAL_CREDIT',
+                    description=(
+                        f'Admin manual funding for {account.email}: '
+                        f'{reason}'),
+                    entries=[
+                        {'user': account, 'account_type': 'spot', 'asset': asset, 'direction': 'credit', 'amount': amount},
+                        {'user': None, 'account_type': 'system_deposits', 'asset': asset, 'direction': 'debit', 'amount': amount}
+                    ]
+                )
+                record_admin_action(
+                    request, ADMIN_FUND_USER, 'GoalignAccount',
+                    str(account.id),
+                    target_account=account,
+                    metadata={
+                        'source': 'react_admin_api',
+                        'amount': str(amount),
+                        'asset': asset,
+                        'account_type': 'spot',
+                        'reference_id': reference_id,
+                        'reason': reason,
+                    },
+                )
+        except IntegrityError:
+            replay = replay_or_conflict()
+            if replay is not None:
+                return replay
+            raise
+        return Response({
+            'message': f'Successfully credited {amount} {asset} to user',
+            'reference_id': reference_id,
+        }, status=status.HTTP_200_OK)
 
 
 class AdminUserUpdateView(APIView):

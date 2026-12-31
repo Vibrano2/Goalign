@@ -3,7 +3,7 @@ import useAuthStore from '../store/useAuthStore';
 import { API_BASE_URL } from '../utils/api';
 import { 
   Users, TrendingUp, ShieldAlert, Award, Star, CheckCircle2,
-  AlertTriangle, X, RefreshCw, Sliders, ArrowUpRight, ArrowDownRight,
+  AlertTriangle, X, RefreshCw, ArrowUpRight, ArrowDownRight,
   DollarSign, Activity, Percent
 } from 'lucide-react';
 
@@ -124,7 +124,7 @@ export default function CopyTrading() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to stop copy trading');
 
-      showToast('Copy strategy stopped. Capital returned to your Spot wallet.');
+      showToast('Copy strategy stopped. Settlement will follow the product terms.');
       setStopConfirmModal(null);
       fetchData();
     } catch (err) {
@@ -170,11 +170,11 @@ export default function CopyTrading() {
                 </div>
                 <h1 className="text-2xl md:text-3xl font-black tracking-tight text-white">Copy Trading Hub</h1>
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                  Automated Mirroring
+                  Gated / unverified figures
                 </span>
               </div>
               <p className="text-sm text-slate-400 max-w-2xl">
-                Automatically mirror trades from elite institutional traders. Set your allocation, enable risk guard stop-losses, and earn profits in real-time.
+                Copy trading may be gated or unavailable. Trader figures are as reported and unverified, past performance does not predict future results, and copying can lose money.
               </p>
             </div>
 
@@ -183,41 +183,22 @@ export default function CopyTrading() {
                 <div className="text-[10px] uppercase font-bold text-slate-400">Spot Balance Available</div>
                 <div className="text-base font-black text-white font-mono">${spotBalance.toFixed(2)} USDT</div>
               </div>
-              <button 
-                onClick={() => {
-                  setSelectedMaster({
-                    name: 'Alpha Whale',
-                    roi: '+148.5%',
-                    win_rate: '82%',
-                    copiers: 1420,
-                    risk: 'Moderate'
-                  });
-                }}
-                className="bg-[#00B4D8] hover:bg-[#00B4D8]/90 text-slate-950 font-bold px-5 py-3 rounded-xl transition shadow-lg shadow-[#00B4D8]/20 flex items-center gap-2 text-sm"
-              >
-                <Sliders className="w-4 h-4" />
-                Quick Copy
-              </button>
             </div>
           </div>
 
-          {/* Quick Metrics */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-8 pt-6 border-t border-slate-800">
+          {/* Honest counts only: from the API response, nothing invented */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 mt-8 pt-6 border-t border-slate-800">
             <div>
-              <div className="text-xs text-slate-400">Total Master Traders</div>
-              <div className="text-lg font-black text-white mt-0.5">148 Verified</div>
+              <div className="text-xs text-slate-400">Traders listed</div>
+              <div className="text-lg font-black text-white mt-0.5">{isLoading ? '...' : masters.length}</div>
             </div>
             <div>
-              <div className="text-xs text-slate-400">Total Follower Capital</div>
-              <div className="text-lg font-black text-[#00B4D8] mt-0.5 font-mono">$18,450,200</div>
+              <div className="text-xs text-slate-400">Your active allocations</div>
+              <div className="text-lg font-black text-white mt-0.5">{allocations.length}</div>
             </div>
             <div>
-              <div className="text-xs text-slate-400">Top 30D Performance</div>
-              <div className="text-lg font-black text-emerald-400 mt-0.5 font-mono">+234.1%</div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-400">Average Win Rate</div>
-              <div className="text-lg font-black text-amber-400 mt-0.5 font-mono">81.4%</div>
+              <div className="text-xs text-slate-400">Performance figures</div>
+              <div className="text-sm font-bold text-amber-300 mt-1">As reported, unverified. Not a promise.</div>
             </div>
           </div>
         </div>
@@ -231,7 +212,7 @@ export default function CopyTrading() {
                   <Activity className="w-4 h-4 text-emerald-400" />
                   My Copy Portfolio ({allocations.length})
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">Active strategies currently mirroring trades into your account</p>
+                <p className="text-xs text-slate-400 mt-0.5">Allocations recorded for your account. Values can fall as well as rise.</p>
               </div>
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
@@ -313,7 +294,7 @@ export default function CopyTrading() {
           </div>
 
           <div className="text-xs text-slate-400">
-            Showing {filteredMasters.length} verified trading leaders
+            Showing {filteredMasters.length} listed traders (figures as reported, unverified)
           </div>
         </div>
 
@@ -322,9 +303,13 @@ export default function CopyTrading() {
           {isLoading ? (
             <div className="col-span-full py-16 text-center text-slate-500">
               <RefreshCw className="w-8 h-8 animate-spin mx-auto mb-3 text-[#00B4D8]" />
-              Loading Master Trader records...
+              Loading listed traders...
             </div>
-          ) : filteredMasters.map((m, idx) => (
+          ) : filteredMasters.length === 0 ? (
+            <div className="col-span-full py-16 text-center text-slate-400 text-sm">
+              No traders are listed right now. Copy trading may be unavailable.
+            </div>
+          ) : filteredMasters.map((m) => (
             <div 
               key={m.name} 
               className="bg-[#0D152D] rounded-2xl border border-slate-800 p-6 shadow-xl flex flex-col justify-between hover:border-slate-700 transition relative overflow-hidden group"
@@ -343,7 +328,7 @@ export default function CopyTrading() {
                         <h4 className="font-black text-base text-white">{m.name}</h4>
                         <Award className="w-4 h-4 text-amber-400" />
                       </div>
-                      <span className="text-xs text-slate-400">{m.copiers || 1200} Copiers</span>
+                      <span className="text-xs text-slate-400">{m.copiers ? `${m.copiers} Copiers (as reported)` : 'Copiers not reported'}</span>
                     </div>
                   </div>
 
@@ -359,28 +344,15 @@ export default function CopyTrading() {
                 {/* 30D Performance Highlight */}
                 <div className="bg-[#131E3D] rounded-xl p-4 border border-slate-800 mb-4">
                   <div className="flex justify-between items-center mb-1">
-                    <span className="text-xs text-slate-400">30-Day Return (ROI)</span>
-                    <span className="text-xs font-bold text-slate-400">Win Rate: {m.win_rate}</span>
+                    <span className="text-xs text-slate-400">30-Day Return (as reported)</span>
+                    <span className="text-xs font-bold text-slate-400">Win Rate (as reported): {m.win_rate || 'not reported'}</span>
                   </div>
                   <div className="flex justify-between items-baseline">
                     <div className="text-2xl font-black text-emerald-400 font-mono tracking-tight">
                       {m.roi}
                     </div>
-                    <div className="text-xs font-bold text-slate-400 font-mono">
-                      AUM: $2.4M
-                    </div>
                   </div>
 
-                  {/* Sparkline Visual Simulation */}
-                  <div className="mt-3 h-8 w-full flex items-end gap-1">
-                    {[40, 55, 48, 65, 58, 75, 82, 79, 90, 88, 95, 100].map((h, i) => (
-                      <div 
-                        key={i} 
-                        style={{ height: `${h}%` }}
-                        className="flex-1 bg-gradient-to-t from-emerald-500/20 to-emerald-400/80 rounded-t"
-                      />
-                    ))}
-                  </div>
                 </div>
 
                 {/* Strategy tags */}
@@ -390,9 +362,6 @@ export default function CopyTrading() {
                       {asset}
                     </span>
                   ))}
-                  <span className="px-2 py-0.5 bg-[#131E3D] rounded text-[11px] font-semibold text-slate-400 border border-slate-700/50">
-                    Max DD: 4.8%
-                  </span>
                 </div>
               </div>
 
@@ -427,7 +396,7 @@ export default function CopyTrading() {
               </div>
               <div>
                 <h3 className="font-black text-lg text-white">Copy {selectedMaster.name}</h3>
-                <p className="text-xs text-slate-400">ROI: {selectedMaster.roi} | Win Rate: {selectedMaster.win_rate}</p>
+                <p className="text-xs text-slate-400">ROI (as reported): {selectedMaster.roi || 'not reported'} | Win Rate (as reported): {selectedMaster.win_rate || 'not reported'}</p>
               </div>
             </div>
 
@@ -501,12 +470,12 @@ export default function CopyTrading() {
               {/* Info summary */}
               <div className="bg-[#131E3D]/50 rounded-xl p-3 border border-slate-800 text-[11px] text-slate-400 space-y-1">
                 <div className="flex justify-between">
-                  <span>Profit Sharing:</span>
-                  <span className="text-white font-semibold">10% on Net Profits Only</span>
+                  <span>Profit sharing (if any):</span>
+                  <span className="text-white font-semibold">As shown in product terms, if applicable</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Execution:</span>
-                  <span className="text-white font-semibold">Immediate Spot Replication</span>
+                  <span className="text-white font-semibold">Timing is not guaranteed</span>
                 </div>
               </div>
 
@@ -543,7 +512,7 @@ export default function CopyTrading() {
 
             <h3 className="text-center font-black text-lg text-white mb-2">Stop Copying Master?</h3>
             <p className="text-center text-xs text-slate-400 mb-6">
-              You are stopping <strong className="text-white">{stopConfirmModal.master_name}</strong>. Your allocated principal (${parseFloat(stopConfirmModal.allocated_amount).toFixed(2)} USDT) and current returns will immediately unlock back to your Spot wallet.
+              You are stopping <strong className="text-white">{stopConfirmModal.master_name}</strong>. Your allocated principal (${parseFloat(stopConfirmModal.allocated_amount).toFixed(2)} USDT) will be settled back to your Spot wallet under the product terms. Settlement timing and final value are not guaranteed.
             </p>
 
             <div className="flex gap-3">

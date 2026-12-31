@@ -100,9 +100,10 @@
                       <input type="hidden" name="action" value="approve">
                       <input type="hidden" name="next" value="{{ request.get_full_path }}">
                       <input type="text" name="provider_txid" required placeholder="Provider TxID (required)" aria-label="Provider transaction ID" style="padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); font-size: 12px;">
-                      <button type="submit" class="btn-sm success" onclick="return confirm('Authorize disbursement of {{ wd.amount }} {{ wd.asset }} to {{ wd.address }}?')">Pay out</button>
+                      <input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" name="totp_code" placeholder="2FA code (if enabled)" aria-label="Authenticator code, only if 2FA is enabled" style="padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); font-size: 12px; max-width: 150px;">
+                      <button type="submit" class="btn-sm success" onclick="return confirm('Authorize disbursement of {{ wd.amount|escapejs }} {{ wd.asset|escapejs }} to {{ wd.address|escapejs }}?')">Pay out</button>
                     </form>
-                    <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ wd.withdrawal_uuid }}', '{{ wd.amount }} {{ wd.asset }} ({{ wd.user.email }})')">Reject & Refund</button>
+                    <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ wd.withdrawal_uuid|escapejs }}', '{{ wd.amount|escapejs }} {{ wd.asset|escapejs }} ({{ wd.user.email|escapejs }})')">Reject & Refund</button>
                   </div>
                 {% else %}
                   <a href="{% url 'admin:audit_investigate' wd.withdrawal_uuid %}" class="btn-sm info">Audit</a>
@@ -141,7 +142,9 @@
       <div style="margin-bottom: 16px;">
         <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Rejection reason</label>
         <textarea name="reason" rows="3" required placeholder="Why is this withdrawal being rejected?" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; font-family: inherit;"></textarea>
-      </div>
+        <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin: 12px 0 6px;">Authenticator code (only if 2FA is enabled)</label>
+        <input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" name="totp_code" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px;">
+        </div>
 
       <div style="display: flex; justify-content: flex-end; gap: 10px;">
         <button type="button" class="btn-fintech btn-fintech-secondary" onclick="closeRejectModal()">Cancel</button>

@@ -91,7 +91,7 @@ export default function ForgotPassword() {
         </h2>
         <p className="mt-2 text-center text-sm text-secondary">
           Remembered it?{' '}
-          <Link to="/login" className="font-medium text-accent hover:text-opacity-80 transition">
+          <Link to="/login" className="font-medium text-secondary hover:text-opacity-80 transition">
             Back to sign in
           </Link>
         </p>
@@ -120,13 +120,13 @@ export default function ForgotPassword() {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="mt-1 appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="mt-1 appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
               </div>
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full flex justify-center py-2 px-4 rounded-md shadow-sm text-sm font-medium text-primary bg-accent hover:bg-opacity-90 transition disabled:opacity-50"
+                className="w-full flex justify-center py-2 px-4 rounded-md shadow-sm text-sm font-medium text-white bg-secondary hover:bg-opacity-90 transition disabled:opacity-50"
               >
                 {busy ? 'Sending...' : 'Send 6-digit reset code'}
               </button>
@@ -145,7 +145,7 @@ export default function ForgotPassword() {
                   required
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
-                  className="mt-1 appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm font-mono focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="mt-1 appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm font-mono focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
               </div>
 
@@ -159,7 +159,7 @@ export default function ForgotPassword() {
                     required
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    className="appearance-none block w-full px-3 py-2 pr-10 border border-blue-100 rounded-md shadow-sm focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                    className="appearance-none block w-full px-3 py-2 pr-10 border border-blue-100 rounded-md shadow-sm focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                   />
                   <button
                     type="button"
@@ -181,7 +181,7 @@ export default function ForgotPassword() {
                   required
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="mt-1 appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="mt-1 appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
               </div>
 
@@ -198,14 +198,14 @@ export default function ForgotPassword() {
                   value={totpCode}
                   onChange={(e) => setTotpCode(e.target.value)}
                   placeholder="6-digit code"
-                  className="mt-1 appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm font-mono focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="mt-1 appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm font-mono focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full flex justify-center py-2 px-4 rounded-md shadow-sm text-sm font-medium text-primary bg-accent hover:bg-opacity-90 transition disabled:opacity-50"
+                className="w-full flex justify-center py-2 px-4 rounded-md shadow-sm text-sm font-medium text-white bg-secondary hover:bg-opacity-90 transition disabled:opacity-50"
               >
                 {busy ? 'Resetting...' : 'Reset password'}
               </button>
@@ -216,7 +216,7 @@ export default function ForgotPassword() {
             <div className="text-center">
               <Link
                 to="/login"
-                className="inline-block w-full py-2 px-4 rounded-md text-sm font-medium text-primary bg-accent hover:bg-opacity-90 transition"
+                className="inline-block w-full py-2 px-4 rounded-md text-sm font-medium text-white bg-secondary hover:bg-opacity-90 transition"
               >
                 Sign in with new password
               </Link>

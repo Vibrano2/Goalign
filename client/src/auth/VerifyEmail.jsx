@@ -144,7 +144,7 @@ const VerifyEmail = () => {
               type="button"
               onClick={handleResend}
               disabled={loading || cooldown > 0}
-              className="font-medium text-accent disabled:text-secondary disabled:opacity-60"
+              className="font-medium text-secondary disabled:text-secondary disabled:opacity-60"
             >
               {cooldown > 0 ? `Resend code in ${cooldown}s` : 'Resend code'}
             </button>

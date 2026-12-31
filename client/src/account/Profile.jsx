@@ -165,8 +165,8 @@ export default function Profile() {
 
   const handleSaveSafePassword = async (e) => {
     e.preventDefault();
-    if (safeForm.safe.length < 6) {
-      showToast('Safe password must be at least 6 characters', 'error');
+    if (safeForm.safe.length < 8) {
+      showToast('Safe password must be at least 8 characters and not a common password', 'error');
       return;
     }
     if (safeForm.safe !== safeForm.confirm) {
@@ -204,7 +204,6 @@ export default function Profile() {
     navigate('/login');
   };
 
-  const isAdmin = Boolean(user?.isAdmin || user?.is_admin || profile?.is_admin);
   const displayName = user?.displayName || 'Goaling Trader';
   const money = (v) => (balancesLoading && !valuation ? '...' : formatUSD(v));
   const stat = (v) => {
@@ -220,9 +219,9 @@ export default function Profile() {
     { label: 'Wallet Recharge', icon: CircleDollarSign, color: 'text-red-500', go: () => navigate('/wallet?tab=deposit') },
     { label: 'Wallet Withdrawal', icon: ArrowUpFromLine, color: 'text-teal-500', go: () => navigate('/wallet?tab=withdraw') },
     { label: 'My Team', icon: Users, color: 'text-[#2185ff]', go: openTeam },
-    { label: 'My Messages', icon: MessageCircle, color: 'text-teal-500', go: () => navigate('/help') },
+    { label: 'Help & Support', icon: MessageCircle, color: 'text-teal-500', go: () => navigate('/help') },
     { label: 'Member Center', icon: CrownIcon, color: 'text-teal-500', go: () => navigate('/vip') },
-    { label: 'FAQ', icon: CircleHelp, color: 'text-orange-500', go: () => navigate('/help') },
+    { label: 'FAQ (Help Center)', icon: CircleHelp, color: 'text-orange-500', go: () => navigate('/help') },
     { label: 'Platform', icon: LayoutGrid, color: 'text-[#2185ff]', go: () => navigate('/about') },
   ];
 
@@ -274,16 +273,6 @@ export default function Profile() {
                   <Crown className="w-3.5 h-3.5" />
                   VIP{vipLevel}
                 </button>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => navigate('/admin')}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-white/20 text-white border border-white/40"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    Administrator
-                  </button>
-                )}
               </div>
               {referralCode ? (
                 <button
@@ -310,7 +299,7 @@ export default function Profile() {
           {[
             { label: 'My Investments', icon: TrendingUp, go: () => navigate('/invest') },
             { label: 'Billing Details', icon: ReceiptText, go: () => navigate('/vip?tab=records') },
-            { label: 'Online Service', icon: Headset, go: () => navigate('/help') },
+            { label: 'Support (Help Center)', icon: Headset, go: () => navigate('/help') },
           ].map(({ label, icon: Icon, go }) => (
             <button key={label} type="button" onClick={go} className="py-1">
               <Icon className="w-7 h-7 mx-auto text-gray-700" />
@@ -534,7 +523,7 @@ export default function Profile() {
                   required
                   value={safeForm.safe}
                   onChange={(e) => setSafeForm({ ...safeForm, safe: e.target.value })}
-                  placeholder="New safe password (min. 6 characters)"
+                  placeholder="New safe password (min. 8 characters)"
                   autoComplete="new-password"
                   className={inputClass}
                 />

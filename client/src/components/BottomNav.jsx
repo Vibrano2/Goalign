@@ -21,7 +21,7 @@ const BottomNav = () => {
         {navItems.map((item) => {
           const Icon = item.icon;
           return (
-            <Link key={item.name} to={item.path} className={`flex flex-col items-center justify-center w-full h-full space-y-1 ${isActive(item.path)}`}>
+            <Link key={item.name} to={item.path} aria-current={location.pathname === item.path ? 'page' : undefined} className={`flex flex-col items-center justify-center w-full h-full space-y-1 ${isActive(item.path)}`}>
               <Icon size={20} />
               <span className="text-[10px] font-medium">{item.name}</span>
             </Link>

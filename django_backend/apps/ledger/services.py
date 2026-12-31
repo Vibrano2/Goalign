@@ -1,5 +1,6 @@
 import hashlib
 import json
+from types import SimpleNamespace
 from decimal import Decimal
 from django.db import transaction, IntegrityError
 from django.db.models import F
@@ -216,19 +217,37 @@ def transfer(sender, receiver, asset, amount, account_type='spot', reference_id=
 def reverse_transaction(original_reference_id, new_reference_id, actor=None):
     """
     Reverses an original transaction by creating inverse entries.
+
+    Double-reversal guard: the original row is locked and its
+    status re-checked under the lock, so a second reversal (even
+    with a fresh reference id, or racing the first) is refused
+    instead of moving the money twice. A reversal transaction
+    itself cannot be reversed through this path either.
     """
     try:
-        orig_tx = LedgerTransaction.objects.get(reference_id=original_reference_id)
+        orig_tx = (LedgerTransaction.objects.select_for_update()
+                   .get(reference_id=original_reference_id))
     except LedgerTransaction.DoesNotExist:
         raise FinancialError("Original transaction not found")
-        
+    if orig_tx.status == 'reversed':
+        raise FinancialError(
+            "Transaction has already been reversed")
+    if orig_tx.transaction_type == 'REVERSAL':
+        raise FinancialError(
+            "A reversal transaction cannot be reversed")
+
     orig_entries = orig_tx.ledgerentry_set.all()
     
     new_entries = []
     for entry in orig_entries:
         inverse_dir = 'credit' if entry.direction == 'debit' else 'debit'
+        # LedgerEntry.user FKs the auth User, but user_id here is
+        # the Goalign account id; resolving entry.user can raise
+        # DoesNotExist or, worse, hit a different person. Carry
+        # the id only.
         new_entries.append({
-            'user': entry.user,
+            'user': (SimpleNamespace(id=entry.user_id)
+                     if entry.user_id else None),
             'account_type': entry.account_type,
             'asset': entry.asset,
             'direction': inverse_dir,

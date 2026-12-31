@@ -544,9 +544,24 @@ class SafePasswordView(APIView):
                 {'error': 'Current password is incorrect.'},
                 status=status.HTTP_403_FORBIDDEN)
         safe_password = request.data.get('safe_password')
-        if not isinstance(safe_password, str) or len(safe_password) < 6:
+        if not isinstance(safe_password, str) or not safe_password:
             return Response(
-                {'error': 'Safe password must be at least 6 characters.'},
+                {'error': 'Safe password is required.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        # New safe passwords meet the same strength bar as login
+        # passwords (min 8, not common, not all-numeric, not too
+        # similar to the account email). Existing shorter safe
+        # passwords are not invalidated; they keep working until
+        # the user sets a new one.
+        candidate = User(
+            username=username_for_email(account.email),
+            email=account.email)
+        try:
+            validate_password(safe_password, user=candidate)
+        except ValidationError as exc:
+            return Response(
+                {'error': 'Safe password is too weak: '
+                          + ' '.join(exc.messages)},
                 status=status.HTTP_400_BAD_REQUEST)
         if _password_ok(request, safe_password):
             return Response(

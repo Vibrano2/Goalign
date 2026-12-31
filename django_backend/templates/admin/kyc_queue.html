@@ -82,9 +82,9 @@
                       <input type="hidden" name="application_id" value="{{ app.id }}">
                       <input type="hidden" name="action" value="approve">
                       <input type="hidden" name="next" value="{{ request.get_full_path }}">
-                      <button type="submit" class="btn-sm success" onclick="return confirm('Approve KYC application for {{ app.full_name }}?')">Approve</button>
+                      <button type="submit" class="btn-sm success" onclick="return confirm('Approve KYC application for {{ app.full_name|escapejs }}?')">Approve</button>
                     </form>
-                    <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ app.id }}', '{{ app.user.email }}')">Reject</button>
+                    <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ app.id|escapejs }}', '{{ app.user.email|escapejs }}')">Reject</button>
                   </div>
                 {% else %}
                   <span style="color: var(--text-muted); font-size: 11px;">Resolved</span>

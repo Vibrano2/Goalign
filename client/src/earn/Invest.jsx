@@ -188,6 +188,10 @@ const Invest = () => {
         <h1 className="text-xl font-bold flex-1 text-center">Invest</h1>
       </div>
 
+      <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-3 text-xs leading-relaxed">
+        Availability is gated: invest and pledge products may be unavailable for your account or location. Rates shown are illustrative or as listed, not a promise. Returns are not guaranteed and you can lose principal. See the Risk Disclosure.
+      </div>
+
       {/* Main Tabs */}
       <div className="flex bg-white px-4 pt-2 shadow-sm mb-2">
         <button
@@ -246,7 +250,7 @@ const Invest = () => {
                 
                 <div className="flex justify-between items-end mb-4">
                   <div>
-                    <div className="text-[11px] text-gray-500 mb-0.5">Daily Interest</div>
+                    <div className="text-[11px] text-gray-500 mb-0.5">Listed daily rate (not guaranteed)</div>
                     <div className="text-[#ff6b00] font-black text-xl">{plan.dailyInterest.toFixed(2)}%</div>
                   </div>
                   <div className="text-right">
@@ -287,7 +291,7 @@ const Invest = () => {
             ))}
             {filteredPlans.length === 0 && (
               <div className="text-center py-12 text-gray-500 text-sm">
-                No plans found for this duration.
+                No plans are available for this duration right now.
               </div>
             )}
           </div>
@@ -300,14 +304,14 @@ const Invest = () => {
           <div className="bg-white rounded-2xl p-5 shadow-sm border border-gray-100">
             <h2 className="text-base font-bold mb-4 flex items-center">
               <span className="w-1 h-4 bg-[#00e676] rounded-full mr-2"></span>
-              Available Pledge Products
+              Pledge Products (gated, illustrative rates)
             </h2>
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               {PLEDGE_PRODUCTS.map(prod => (
                 <div key={prod.asset} className="bg-gray-50 p-4 rounded-xl border border-gray-200">
                   <div className="flex justify-between items-center mb-2">
                     <span className="font-bold text-lg text-gray-800">{prod.asset}</span>
-                    <span className="text-[#00e676] bg-[#00e676]/10 px-2 py-0.5 rounded text-sm font-bold">{(prod.apy * 100).toFixed(0)}% APY</span>
+                    <span className="text-[#00e676] bg-[#00e676]/10 px-2 py-0.5 rounded text-sm font-bold">{(prod.apy * 100).toFixed(0)}% illustrative APY</span>
                   </div>
                   <div className="text-xs text-gray-500 mb-4">
                     Available: <span className="font-bold text-gray-700">{balances[prod.asset] ? balances[prod.asset].toFixed(4) : '0.0000'}</span>

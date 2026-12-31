@@ -40,6 +40,8 @@ class GoalignAccountAdminForm(forms.ModelForm):
     class Meta:
         model = GoalignAccount
         fields = '__all__'
+        # The password hash is never rendered or editable in admin.
+        exclude = ('password_hash',)
 
     def clean(self):
         cleaned = super().clean()
@@ -81,6 +83,15 @@ class GoalignAccountAdmin(admin.ModelAdmin):
     list_filter = ('vip_level', 'is_admin', 'kyc_status', 'created_at')
     search_fields = ('email', 'display_name', 'legacy_uid', 'web3_eth_address')
     readonly_fields = ('legacy_uid', 'web3_eth_address', 'created_at', 'updated_at')
+    # Password hash excluded entirely; email is the login identity
+    # and is read-only on existing accounts (see get_readonly_fields).
+    exclude = ('password_hash',)
+
+    def get_readonly_fields(self, request, obj=None):
+        readonly = list(super().get_readonly_fields(request, obj))
+        if obj is not None and 'email' not in readonly:
+            readonly.append('email')
+        return readonly
     # Explicit fields: password_hash must never leave in an export.
     actions = [export_as_csv_action(
         "Export Selected Accounts to CSV",

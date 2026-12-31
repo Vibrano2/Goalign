@@ -332,10 +332,15 @@ def create_manual_deposit(account, data):
 
 def _claim_conflict(dep, output_indexes):
     """Another deposit already claims one of these outputs."""
+    # Rejected deposits do not burn the output: their claim is
+    # cleared on reject, and legacy rejected rows that still carry
+    # an output index are excluded here and in the unique
+    # constraint, so the real payer can still claim it.
     others = ManualDeposit.objects.filter(
         network=dep.network,
         tx_reference_normalized=dep.tx_reference_normalized,
-        output_index__isnull=False).exclude(id=dep.id)
+        output_index__isnull=False).exclude(
+        id=dep.id).exclude(status='rejected')
     wanted = set(output_indexes or [])
     for other in others:
         claimed = set(other.output_indexes or [other.output_index])
@@ -512,9 +517,12 @@ def approve_manual_deposit(deposit_id, admin_account, note='',
     """Admin validation of a deposit.
 
     Temporary owner decision (until fully ready): for deposits in
-    admin review / failed, the admin may approve with the actual
-    received amount alone -- no txid required -- and that amount
-    is credited atomically, audit-logged with a no-txid flag.
+    admin review, the admin may approve with the actual received
+    amount alone -- no txid required -- and that amount is
+    credited atomically, audit-logged with a no-txid flag. A
+    deposit whose verification FAILED (proven not to pay the
+    destination, already claimed, ...) can never take the no-txid
+    path: the admin must supply a txid that verifies on-chain.
     If a txid IS supplied, the on-chain path is unchanged: it
     must pay the destination address and credits the on-chain
     amount at >= 3 confirmations. Self-approval stays blocked
@@ -541,8 +549,13 @@ def approve_manual_deposit(deposit_id, admin_account, note='',
         if admin_amount <= 0:
             return None, 'Actual received amount must be greater than zero.', 400
 
-    if dep.verification_status in ('admin_review', 'failed') \
-            and not admin_txid:
+    if dep.verification_status == 'failed' and not admin_txid:
+        return None, (
+            'This deposit failed on-chain verification, so it '
+            'cannot be approved without a transaction ID. Supply '
+            'the real transaction ID so it can be verified, or '
+            'reject the deposit.'), 409
+    if dep.verification_status == 'admin_review' and not admin_txid:
         # Temporary: approve on admin-entered amount alone.
         if admin_amount is None:
             return None, (
@@ -704,12 +717,17 @@ def reject_manual_deposit(deposit_id, admin_account, note='', request=None):
 
         account = GoalignAccount.objects.filter(id=dep.account_id).first()
         dep.status = 'rejected'
+        # Un-burn the on-chain output claim so the legitimate
+        # payer can still claim this transaction output.
+        dep.output_index = None
+        dep.output_indexes = []
         dep.admin_note = note
         dep.reviewed_by = getattr(admin_account, 'email', '') or str(
             getattr(admin_account, 'id', 'admin'))
         dep.reviewed_at = timezone.now()
         dep.save(update_fields=[
-            'status', 'admin_note', 'reviewed_by', 'reviewed_at', 'updated_at',
+            'status', 'output_index', 'output_indexes',
+            'admin_note', 'reviewed_by', 'reviewed_at', 'updated_at',
         ])
         if request is not None:
             record_admin_action(

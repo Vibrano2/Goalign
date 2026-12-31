@@ -66,14 +66,14 @@ const Pager = ({ page, pages, count, onPage }) => (
       <button
         onClick={() => onPage(page - 1)}
         disabled={page <= 1}
-        className="px-3 py-1.5 rounded-lg font-bold bg-blue-50 text-accent hover:bg-blue-100 disabled:opacity-40"
+        className="px-3 py-1.5 rounded-lg font-bold bg-blue-50 text-secondary hover:bg-blue-100 disabled:opacity-40"
       >
         ← Prev
       </button>
       <button
         onClick={() => onPage(page + 1)}
         disabled={page >= pages}
-        className="px-3 py-1.5 rounded-lg font-bold bg-blue-50 text-accent hover:bg-blue-100 disabled:opacity-40"
+        className="px-3 py-1.5 rounded-lg font-bold bg-blue-50 text-secondary hover:bg-blue-100 disabled:opacity-40"
       >
         Next →
       </button>
@@ -123,7 +123,7 @@ const Admin = () => {
 
   // Modals
   const [fundModal, setFundModal] = useState({
-    open: false, userId: null, email: '', asset: 'USDT', amount: '', busy: false, error: '',
+    open: false, userId: null, email: '', asset: 'USDT', amount: '', reason: '', idempotencyKey: '', busy: false, error: '',
   });
   const [kycModal, setKycModal] = useState({
     open: false, user: null, application: undefined, busy: false,
@@ -260,13 +260,22 @@ const Admin = () => {
       setFundModal((m) => ({ ...m, error: 'Enter an amount greater than zero.' }));
       return;
     }
+    if (!fundModal.reason || fundModal.reason.trim().length < 3) {
+      setFundModal((m) => ({ ...m, error: 'Enter a reason for this manual credit.' }));
+      return;
+    }
     setFundModal((m) => ({ ...m, busy: true, error: '' }));
     try {
       const data = await adminFetch(`/api/admin/user/${fundModal.userId}/fund`, {
         method: 'POST',
-        body: JSON.stringify({ asset: fundModal.asset, amount: fundModal.amount }),
+        body: JSON.stringify({
+          asset: fundModal.asset,
+          amount: fundModal.amount,
+          reason: fundModal.reason.trim(),
+          idempotency_key: fundModal.idempotencyKey,
+        }),
       });
-      setFundModal({ open: false, userId: null, email: '', asset: 'USDT', amount: '', busy: false, error: '' });
+      setFundModal({ open: false, userId: null, email: '', asset: 'USDT', amount: '', reason: '', idempotencyKey: '', busy: false, error: '' });
       showToast(data.message || 'Funds added.');
       fetchUsers();
     } catch (err) {
@@ -398,7 +407,7 @@ const Admin = () => {
                 value={auditTarget}
                 onChange={(e) => { setAuditTarget(e.target.value); setAuditPage(1); }}
                 placeholder="Target user ID or email…"
-                className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-56 focus:ring-accent focus:border-accent"
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-56 focus:ring-secondary focus:border-secondary"
               />
               <select
                 value={auditAction}
@@ -413,7 +422,7 @@ const Admin = () => {
               </select>
               <button
                 onClick={fetchAuditLog}
-                className="px-4 py-2 bg-blue-50 text-accent hover:bg-blue-100 font-bold rounded-lg text-sm transition"
+                className="px-4 py-2 bg-blue-50 text-secondary hover:bg-blue-100 font-bold rounded-lg text-sm transition"
               >
                 Refresh
               </button>
@@ -453,7 +462,7 @@ const Admin = () => {
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        <span className="px-2 py-1 rounded bg-blue-50 text-accent text-xs font-bold whitespace-nowrap">
+                        <span className="px-2 py-1 rounded bg-blue-50 text-secondary text-xs font-bold whitespace-nowrap">
                           {entry.action}
                         </span>
                       </td>
@@ -492,7 +501,7 @@ const Admin = () => {
                 value={search}
                 onChange={(e) => { setSearch(e.target.value); setUsersPage(1); }}
                 placeholder="Search email, name, or ID…"
-                className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-56 focus:ring-accent focus:border-accent"
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm w-56 focus:ring-secondary focus:border-secondary"
               />
               <select
                 value={kycFilter}
@@ -542,7 +551,7 @@ const Admin = () => {
                     <tr key={u.id} className="hover:bg-blue-50/50 transition-colors">
                       <td className="px-6 py-4">
                         <div className="flex items-center">
-                          <div className="w-8 h-8 rounded-full bg-accent/20 flex items-center justify-center text-accent font-bold text-xs mr-3">
+                          <div className="w-8 h-8 rounded-full bg-accent/20 flex items-center justify-center text-secondary font-bold text-xs mr-3">
                             {u.display_name ? u.display_name.charAt(0).toUpperCase() : 'U'}
                           </div>
                           <div>
@@ -566,7 +575,7 @@ const Admin = () => {
                       </td>
                       <td className="px-6 py-4">
                         <select
-                          className="bg-gray-50 border border-gray-300 text-sm rounded-lg focus:ring-accent focus:border-accent block w-full p-2 disabled:opacity-50"
+                          className="bg-gray-50 border border-gray-300 text-sm rounded-lg focus:ring-secondary focus:border-secondary block w-full p-2 disabled:opacity-50"
                           value={u.vip_level}
                           disabled={updatingVipId === u.id}
                           onChange={(e) => handleUpdateVip(u.id, e.target.value)}
@@ -583,7 +592,7 @@ const Admin = () => {
                             <span className="text-orange-500 font-bold text-xs uppercase bg-orange-100 px-2 py-1 rounded">Pending</span>
                             <button
                               onClick={() => openKycReview(u)}
-                              className="bg-[#00B4D8] text-white px-3 py-1 rounded font-bold text-xs shadow hover:bg-opacity-90"
+                              className="bg-[#0077B6] text-white px-3 py-1 rounded font-bold text-xs shadow hover:bg-opacity-90"
                             >
                               Review App
                             </button>
@@ -600,9 +609,13 @@ const Admin = () => {
                       <td className="px-6 py-4 text-right">
                         <button
                           onClick={() => setFundModal({
-                            open: true, userId: u.id, email: u.email, asset: 'USDT', amount: '', busy: false, error: '',
+                            open: true, userId: u.id, email: u.email, asset: 'USDT', amount: '', reason: '',
+                            // One key per modal open: a double tap or
+                            // retry replays instead of crediting twice.
+                            idempotencyKey: crypto.randomUUID ? crypto.randomUUID() : `fund_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
+                            busy: false, error: '',
                           })}
-                          className="bg-[#00B4D8] text-white px-3 py-1.5 rounded-md text-sm font-bold shadow-sm hover:bg-opacity-90 transition w-full"
+                          className="bg-[#0077B6] text-white px-3 py-1.5 rounded-md text-sm font-bold shadow-sm hover:bg-opacity-90 transition w-full"
                         >
                           + Fund
                         </button>
@@ -640,7 +653,7 @@ const Admin = () => {
                 </select>
                 <button
                   onClick={fetchWithdrawals}
-                  className="px-4 py-2.5 bg-blue-50 text-accent hover:bg-blue-100 font-bold rounded-lg text-sm transition"
+                  className="px-4 py-2.5 bg-blue-50 text-secondary hover:bg-blue-100 font-bold rounded-lg text-sm transition"
                 >
                   Refresh
                 </button>
@@ -821,6 +834,16 @@ const Admin = () => {
                   onChange={(e) => setFundModal({ ...fundModal, amount: e.target.value, error: '' })}
                 />
               </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Reason (required, audit logged)</label>
+                <input
+                  type="text"
+                  className="w-full border border-gray-300 rounded-md p-2"
+                  placeholder="e.g. Manual deposit validated"
+                  value={fundModal.reason}
+                  onChange={(e) => setFundModal({ ...fundModal, reason: e.target.value, error: '' })}
+                />
+              </div>
               {fundModal.error && (
                 <p className="text-sm font-bold text-red-600">{fundModal.error}</p>
               )}
@@ -836,7 +859,7 @@ const Admin = () => {
               <button
                 onClick={handleFundUser}
                 disabled={fundModal.busy}
-                className="flex-1 px-4 py-2 bg-[#00B4D8] text-white rounded-md font-bold hover:bg-opacity-90 shadow-lg disabled:opacity-50"
+                className="flex-1 px-4 py-2 bg-[#0077B6] text-white rounded-md font-bold hover:bg-opacity-90 shadow-lg disabled:opacity-50"
               >
                 {fundModal.busy ? 'Working…' : 'Execute Transfer'}
               </button>

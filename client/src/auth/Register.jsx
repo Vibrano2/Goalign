@@ -14,6 +14,8 @@ const Register = () => {
   const [referralCode, setReferralCode] = useState(
     () => searchParams.get('ref') || '');
   const [error, setError] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [confirmedAdult, setConfirmedAdult] = useState(false);
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
   const { register } = useAuthStore();
@@ -26,6 +28,12 @@ const Register = () => {
       return setError('Full name is required');
     }
 
+    if (!acceptedTerms) {
+      return setError('Please accept the Terms of Service and Privacy Policy');
+    }
+    if (!confirmedAdult) {
+      return setError('Please confirm you are 18 or older');
+    }
     if (password !== confirmPassword) {
       return setError('Passwords do not match');
     }
@@ -55,7 +63,7 @@ const Register = () => {
         </h2>
         <p className="mt-2 text-center text-sm text-secondary">
           Or{' '}
-          <Link to="/login" className="font-medium text-accent hover:text-opacity-80 transition">
+          <Link to="/login" className="font-medium text-secondary hover:text-opacity-80 transition">
             sign in to your existing account
           </Link>
         </p>
@@ -75,47 +83,56 @@ const Register = () => {
             )}
             
             <div>
-              <label className="block text-sm font-medium text-secondary">
+              <label htmlFor="register-full-name" className="block text-sm font-medium text-secondary">
                 Full name
               </label>
               <div className="mt-1">
                 <input
+                  id="register-full-name"
+                  name="fullName"
+                  autoComplete="name"
                   type="text"
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Enter your full name"
-                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-secondary">
+              <label htmlFor="register-email" className="block text-sm font-medium text-secondary">
                 Email address
               </label>
               <div className="mt-1">
                 <input
+                  id="register-email"
+                  name="email"
+                  autoComplete="email"
                   type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-secondary">
+              <label htmlFor="register-password" className="block text-sm font-medium text-secondary">
                 Password
               </label>
               <div className="mt-1 relative">
                 <input
+                  id="register-password"
+                  name="password"
+                  autoComplete="new-password"
                   type={showPassword ? 'text' : 'password'}
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="appearance-none block w-full px-3 py-2 pr-10 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="appearance-none block w-full px-3 py-2 pr-10 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
                 <button
                   type="button"
@@ -129,16 +146,19 @@ const Register = () => {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-secondary">
+              <label htmlFor="register-confirm-password" className="block text-sm font-medium text-secondary">
                 Confirm Password
               </label>
               <div className="mt-1 relative">
                 <input
+                  id="register-confirm-password"
+                  name="confirmPassword"
+                  autoComplete="new-password"
                   type={showConfirmPassword ? 'text' : 'password'}
                   required
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="appearance-none block w-full px-3 py-2 pr-10 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="appearance-none block w-full px-3 py-2 pr-10 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
                 <button
                   type="button"
@@ -152,18 +172,53 @@ const Register = () => {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-secondary">
+              <label htmlFor="register-referral-code" className="block text-sm font-medium text-secondary">
                 Referral code <span className="text-gray-400">(optional)</span>
               </label>
               <div className="mt-1">
                 <input
+                  id="register-referral-code"
+                  name="referralCode"
                   type="text"
                   value={referralCode}
                   onChange={(e) => setReferralCode(e.target.value)}
                   placeholder="e.g. M1234567"
                   autoComplete="off"
-                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex items-start gap-2">
+                <input
+                  id="register-accept-terms"
+                  type="checkbox"
+                  required
+                  checked={acceptedTerms}
+                  onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 text-secondary focus:ring-secondary border-gray-300 rounded"
+                />
+                <label htmlFor="register-accept-terms" className="text-sm text-secondary">
+                  I accept the{' '}
+                  <Link to="/terms" target="_blank" rel="noreferrer" className="font-medium text-secondary underline">Terms of Service</Link>
+                  {' '}and{' '}
+                  <Link to="/privacy" target="_blank" rel="noreferrer" className="font-medium text-secondary underline">Privacy Policy</Link>,
+                  and I understand crypto is volatile and I can lose money.
+                </label>
+              </div>
+              <div className="flex items-start gap-2">
+                <input
+                  id="register-confirm-adult"
+                  type="checkbox"
+                  required
+                  checked={confirmedAdult}
+                  onChange={(e) => setConfirmedAdult(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 text-secondary focus:ring-secondary border-gray-300 rounded"
+                />
+                <label htmlFor="register-confirm-adult" className="text-sm text-secondary">
+                  I confirm I am 18 years old or older.
+                </label>
               </div>
             </div>
 
@@ -171,7 +226,7 @@ const Register = () => {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-primary bg-accent hover:bg-opacity-90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent transition disabled:opacity-50"
+                className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-secondary hover:bg-opacity-90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary transition disabled:opacity-50"
               >
                 {loading ? 'Creating account...' : 'Create account'}
               </button>

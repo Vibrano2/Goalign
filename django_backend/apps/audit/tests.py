@@ -110,7 +110,9 @@ class AdminAuditLogApiTests(TestCase):
     def test_fund_user_is_logged(self):
         response = self.client.post(
             f'/api/admin/user/{self.target_id}/fund',
-            {'asset': 'USDT', 'amount': '250.5'}, format='json',
+            {'asset': 'USDT', 'amount': '250.5',
+             'reason': 'Audit test credit',
+             'idempotency_key': 'audit-fund-1'}, format='json',
         )
         self.assertEqual(response.status_code, 200, response.data)
         entry = self.only_entry('ADMIN_FUND_USER')
@@ -248,7 +250,9 @@ class AdminAuditLogApiTests(TestCase):
     def test_failed_actions_are_not_logged(self):
         response = self.client.post(
             f'/api/admin/user/{self.target_id}/fund',
-            {'asset': 'DOGE', 'amount': '10'}, format='json',
+            {'asset': 'DOGE', 'amount': '10',
+             'reason': 'Audit test credit',
+             'idempotency_key': 'audit-fund-doge'}, format='json',
         )
         self.assertEqual(response.status_code, 400)
         self.assertEqual(AuditLog.objects.count(), 0)
@@ -292,6 +296,10 @@ class DjangoAdminAuditTests(TestCase):
         )
         group, _ = Group.objects.get_or_create(name='ADMIN')
         self.staff.groups.add(group)
+        # Sensitive Django-admin actions fail closed unless the
+        # session resolves to a Goaling admin account.
+        GoalignAccount.objects.create(
+            email='django-admin@example.com', is_admin=True)
         self.client.force_login(self.staff)
         self.target = GoalignAccount.objects.create(
             email='django-target@example.com', kyc_status='pending',

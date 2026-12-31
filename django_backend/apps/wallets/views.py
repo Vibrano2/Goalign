@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 from decimal import Decimal
 import logging
@@ -5,7 +6,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from apps.wallets.models import Balance, WithdrawalRequest
 from apps.authentication.models import GoalignAccount
@@ -13,6 +14,8 @@ from apps.authentication.identity import require_own_account
 from apps.authentication.permissions import IsEmailVerifiedForWrite
 from apps.authentication.services import ensure_starter_balances, mock_finance_enabled
 from apps.authentication.verification import step_up_error
+from apps.audit.services import record_admin_action
+from apps.ledger.models import LedgerTransaction
 from apps.ledger.services import post_ledger_transaction, FinancialError, InsufficientFunds
 from apps.payments.validation import (
     SUPPORTED_ASSETS, SUPPORTED_NETWORKS, pair_supported,
@@ -372,10 +375,19 @@ class LinkWeb3View(APIView):
         }, status=status.HTTP_200_OK)
 
 
+# Internal wallet accounts and assets a user may move between.
+# Anything else (system_* ledger accounts, invented assets) is
+# rejected instead of minting a balance row under a made-up name.
+WALLET_TRANSFER_ACCOUNTS = ('spot', 'futures', 'earn')
+WALLET_TRANSFER_ASSETS = frozenset(SUPPORTED_ASSETS)
+
+
 class WalletTransferView(APIView):
     """
     POST /api/wallet/transfer
-    Transfers funds internally between spot, futures, and earn wallets.
+    Transfers funds internally between spot, futures, and earn
+    wallets. Requires an idempotency key: a retry with the same
+    key replays the original transfer instead of moving twice.
     """
     permission_classes = [IsAuthenticated, IsEmailVerifiedForWrite]
 
@@ -388,32 +400,124 @@ class WalletTransferView(APIView):
         )
         if error:
             return error
-        asset = (request.data.get('asset') or request.data.get('asset_symbol') or 'USDT').upper()
-        amount_val = request.data.get('amount')
-        from_acc = request.data.get('from_account') or request.data.get('source_account') or 'spot'
-        to_acc = request.data.get('to_account') or request.data.get('target_account') or 'futures'
-
+        asset = str(
+            request.data.get('asset')
+            or request.data.get('asset_symbol') or 'USDT'
+        ).strip().upper()
+        if asset not in WALLET_TRANSFER_ASSETS:
+            return Response(
+                {'error': f'Unsupported asset: {asset}'},
+                status=status.HTTP_400_BAD_REQUEST)
+        from_acc = str(
+            request.data.get('from_account')
+            or request.data.get('source_account') or 'spot'
+        ).strip().lower()
+        to_acc = str(
+            request.data.get('to_account')
+            or request.data.get('target_account') or 'futures'
+        ).strip().lower()
+        if (from_acc not in WALLET_TRANSFER_ACCOUNTS
+                or to_acc not in WALLET_TRANSFER_ACCOUNTS):
+            return Response(
+                {'error': 'Accounts must be one of: '
+                          + ', '.join(WALLET_TRANSFER_ACCOUNTS) + '.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        if from_acc == to_acc:
+            return Response(
+                {'error': 'From and to accounts must be different.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        idempotency_key = str(
+            request.data.get('idempotency_key')
+            or request.data.get('idempotencyKey') or '').strip()
+        if not idempotency_key or len(idempotency_key) > 255:
+            return Response(
+                {'error': 'Missing idempotency key. Reload and '
+                          'try again.'},
+                status=status.HTTP_400_BAD_REQUEST)
         try:
-            amount = Decimal(str(amount_val))
-            if amount <= 0:
-                raise ValueError()
-        except Exception:
-            return Response({'error': 'Invalid transfer amount'}, status=status.HTTP_400_BAD_REQUEST)
+            # parse_amount: finite, positive, at most 8dp (the
+            # ledger precision). No per-asset min/max here: moving
+            # a small remainder between own wallets is legitimate.
+            amount = parse_amount(request.data.get('amount'))
+        except ValueError as exc:
+            return Response(
+                {'error': str(exc)},
+                status=status.HTTP_400_BAD_REQUEST)
 
+        key_hash = hashlib.sha256(
+            idempotency_key.encode()).hexdigest()[:32]
+        reference_id = f'XFER_{account.id}_{key_hash}'
+
+        def replay_or_conflict():
+            existing = LedgerTransaction.objects.filter(
+                reference_id=reference_id).first()
+            if existing is None:
+                return None
+            entries = {
+                entry.direction: entry
+                for entry in existing.ledgerentry_set.all()}
+            debit = entries.get('debit')
+            credit = entries.get('credit')
+            if (debit is not None and credit is not None
+                    and debit.user_id == account.id
+                    and credit.user_id == account.id
+                    and debit.asset == asset
+                    and debit.amount == amount
+                    and debit.account_type == from_acc
+                    and credit.account_type == to_acc):
+                return Response({
+                    'message': (
+                        f'Successfully transferred {amount} {asset} '
+                        f'from {from_acc} to {to_acc}'),
+                    'reference_id': reference_id,
+                    'idempotent_replay': True,
+                }, status=status.HTTP_200_OK)
+            return Response(
+                {'error': 'Idempotency key was already used with '
+                          'a different transfer.'},
+                status=status.HTTP_409_CONFLICT)
+
+        replay = replay_or_conflict()
+        if replay is not None:
+            return replay
         try:
             with transaction.atomic():
                 post_ledger_transaction(
-                    reference_id=f"XFER_{uuid.uuid4().hex[:12]}",
+                    reference_id=reference_id,
                     transaction_type='INTERNAL_ACCOUNT_TRANSFER',
-                    description=f'Transfer {amount} {asset} from {from_acc} to {to_acc}',
+                    description=(
+                        f'Transfer {amount} {asset} from {from_acc} '
+                        f'to {to_acc}'),
                     entries=[
                         {'user': account, 'account_type': from_acc, 'asset': asset, 'direction': 'debit', 'amount': amount},
                         {'user': account, 'account_type': to_acc, 'asset': asset, 'direction': 'credit', 'amount': amount}
                     ]
                 )
-            return Response({'message': f'Successfully transferred {amount} {asset} from {from_acc} to {to_acc}'}, status=status.HTTP_200_OK)
+                record_admin_action(
+                    request, 'WALLET_TRANSFER', 'GoalignAccount',
+                    str(account.id), target_account=account,
+                    metadata={
+                        'source': 'wallet_api',
+                        'asset': asset,
+                        'amount': str(amount),
+                        'from_account': from_acc,
+                        'to_account': to_acc,
+                        'reference_id': reference_id,
+                    },
+                )
         except InsufficientFunds:
-            return Response({'error': f'Insufficient {asset} available in {from_acc} wallet'}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
-
+            return Response(
+                {'error': f'Insufficient {asset} available in '
+                          f'{from_acc} wallet'},
+                status=status.HTTP_400_BAD_REQUEST)
+        except IntegrityError:
+            replay = replay_or_conflict()
+            if replay is not None:
+                return replay
+            raise
+        return Response({
+            'message': (
+                f'Successfully transferred {amount} {asset} from '
+                f'{from_acc} to {to_acc}'),
+            'reference_id': reference_id,
+        }, status=status.HTTP_200_OK)

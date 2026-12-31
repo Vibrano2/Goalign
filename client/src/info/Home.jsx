@@ -175,8 +175,8 @@ const Home = () => {
   ).toUpperCase();
 
   const quickActions = [
-    { label: 'Deposit', icon: ArrowDownToLine, path: '/wallet' },
-    { label: 'Withdraw', icon: ArrowUpFromLine, path: '/wallet' },
+    { label: 'Deposit', icon: ArrowDownToLine, path: '/wallet?tab=deposit' },
+    { label: 'Withdraw', icon: ArrowUpFromLine, path: '/wallet?tab=withdraw' },
     { label: 'P2P', icon: ArrowLeftRight, path: '/p2p' },
     { label: 'VIP', icon: Crown, path: '/vip' },
   ];

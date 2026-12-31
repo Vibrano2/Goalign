@@ -141,11 +141,11 @@ export default function KYC() {
         <div className="text-center py-6">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#00B4D8]/10 border border-[#00B4D8]/20 text-[#00B4D8] text-xs font-bold mb-3">
             <ShieldCheck className="w-4 h-4" />
-            Compliance & Identity Verification
+            Identity Verification
           </div>
           <h1 className="text-3xl font-black text-white tracking-tight">Identity Verification (KYC)</h1>
           <p className="text-sm text-slate-400 mt-2 max-w-xl mx-auto">
-            Complete your institutional verification to unlock high-limit withdrawals ($500,000/day), VIP 1 tier privileges, and P2P merchant access.
+            Identity verification may be required for some features. It does not guarantee any limit, tier or access: limits, where they apply, are shown in the relevant product.
           </p>
         </div>
 
@@ -164,23 +164,9 @@ export default function KYC() {
             </div>
             <h2 className="text-2xl font-black text-white mb-2">Account Fully Verified</h2>
             <p className="text-sm text-slate-400 max-w-md mx-auto mb-8">
-              Your identity has been verified under global regulatory compliance standards. All trading, options, and high-limit liquidity features are active.
+              Your identity check is recorded as verified. That does not guarantee access to any feature or limit.
             </p>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-lg mx-auto mb-8 text-left">
-              <div className="bg-[#131E3D] p-3.5 rounded-xl border border-slate-700/60">
-                <div className="text-[10px] uppercase font-bold text-slate-400">Daily Withdrawal</div>
-                <div className="text-sm font-black text-emerald-400 font-mono">$500,000 USDT</div>
-              </div>
-              <div className="bg-[#131E3D] p-3.5 rounded-xl border border-slate-700/60">
-                <div className="text-[10px] uppercase font-bold text-slate-400">P2P Escrow</div>
-                <div className="text-sm font-black text-white">Zero Fees</div>
-              </div>
-              <div className="bg-[#131E3D] p-3.5 rounded-xl border border-slate-700/60">
-                <div className="text-[10px] uppercase font-bold text-slate-400">Account Tier</div>
-                <div className="text-sm font-black text-[#00B4D8]">VIP Level 1</div>
-              </div>
-            </div>
 
             <button 
               onClick={() => navigate('/profile')}
@@ -198,17 +184,13 @@ export default function KYC() {
             </div>
             <h2 className="text-2xl font-black text-white mb-2">Verification Processing</h2>
             <p className="text-sm text-slate-400 max-w-md mx-auto mb-6">
-              Your application has been received and is currently under institutional security review. Most reviews complete within 15 minutes.
+              Your application has been received and is awaiting review. Review timing varies and no completion time is promised.
             </p>
 
             <div className="bg-[#131E3D] max-w-md mx-auto rounded-xl p-4 border border-slate-700 text-xs text-slate-300 space-y-2 mb-8">
               <div className="flex justify-between">
                 <span className="text-slate-400">Status:</span>
                 <span className="font-bold text-amber-400">In Review</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Estimated SLA:</span>
-                <span className="font-bold text-white">&lt; 15 Minutes</span>
               </div>
             </div>
 
@@ -272,21 +254,21 @@ export default function KYC() {
                 <h3 className="font-black text-lg text-white mb-2">Legal Personal Details</h3>
                 
                 <div>
-                  <label className="text-xs font-bold text-slate-300 mb-1.5 block">Full Legal Name (as shown on ID)</label>
+                  <label htmlFor="kyc-full-name" className="text-xs font-bold text-slate-300 mb-1.5 block">Full Legal Name (as shown on ID)</label>
                   <input 
                     type="text" 
                     placeholder="e.g. John Alexander Doe"
-                    value={formData.fullName}
+                    id="kyc-full-name" name="kyc-full-name" autoComplete="name" value={formData.fullName}
                     onChange={e => setFormData({...formData, fullName: e.target.value})}
                     className="w-full bg-[#131E3D] border border-slate-700 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
                   />
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-slate-300 mb-1.5 block">Date of Birth</label>
+                  <label htmlFor="kyc-date-of-birth" className="text-xs font-bold text-slate-300 mb-1.5 block">Date of Birth</label>
                   <input 
                     type="date" 
-                    value={formData.dateOfBirth}
+                    id="kyc-date-of-birth" name="kyc-date-of-birth" autoComplete="bday" value={formData.dateOfBirth}
                     onChange={e => setFormData({...formData, dateOfBirth: e.target.value})}
                     className="w-full bg-[#131E3D] border border-slate-700 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
                   />
@@ -294,21 +276,21 @@ export default function KYC() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="text-xs font-bold text-slate-300 mb-1.5 block">Country of Citizenship</label>
+                    <label htmlFor="kyc-country" className="text-xs font-bold text-slate-300 mb-1.5 block">Country of Citizenship</label>
                     <input 
                       type="text" 
                       placeholder="e.g. United States"
-                      value={formData.country}
+                      id="kyc-country" name="kyc-country" autoComplete="country-name" value={formData.country}
                       onChange={e => setFormData({...formData, country: e.target.value})}
                       className="w-full bg-[#131E3D] border border-slate-700 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-bold text-slate-300 mb-1.5 block">State / Province</label>
+                    <label htmlFor="kyc-state" className="text-xs font-bold text-slate-300 mb-1.5 block">State / Province</label>
                     <input 
                       type="text" 
                       placeholder="e.g. California"
-                      value={formData.state}
+                      id="kyc-state" name="kyc-state" autoComplete="address-level1" value={formData.state}
                       onChange={e => setFormData({...formData, state: e.target.value})}
                       className="w-full bg-[#131E3D] border border-slate-700 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
                     />
@@ -317,21 +299,21 @@ export default function KYC() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="text-xs font-bold text-slate-300 mb-1.5 block">City</label>
+                    <label htmlFor="kyc-city" className="text-xs font-bold text-slate-300 mb-1.5 block">City</label>
                     <input 
                       type="text" 
                       placeholder="e.g. San Francisco"
-                      value={formData.city}
+                      id="kyc-city" name="kyc-city" autoComplete="address-level2" value={formData.city}
                       onChange={e => setFormData({...formData, city: e.target.value})}
                       className="w-full bg-[#131E3D] border border-slate-700 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-bold text-slate-300 mb-1.5 block">Postal / ZIP Code</label>
+                    <label htmlFor="kyc-postcode" className="text-xs font-bold text-slate-300 mb-1.5 block">Postal / ZIP Code</label>
                     <input 
                       type="text" 
                       placeholder="e.g. 94105"
-                      value={formData.postcode}
+                      id="kyc-postcode" name="kyc-postcode" autoComplete="postal-code" value={formData.postcode}
                       onChange={e => setFormData({...formData, postcode: e.target.value})}
                       className="w-full bg-[#131E3D] border border-slate-700 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
                     />
@@ -339,11 +321,11 @@ export default function KYC() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-slate-300 mb-1.5 block">Street Address</label>
+                  <label htmlFor="kyc-street" className="text-xs font-bold text-slate-300 mb-1.5 block">Street Address</label>
                   <input 
                     type="text" 
                     placeholder="e.g. 100 Market St, Suite 400"
-                    value={formData.street}
+                    id="kyc-street" name="kyc-street" autoComplete="street-address" value={formData.street}
                     onChange={e => setFormData({...formData, street: e.target.value})}
                     className="w-full bg-[#131E3D] border border-slate-700 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
                   />
@@ -373,9 +355,9 @@ export default function KYC() {
                 <h3 className="font-black text-lg text-white mb-2">Government Issued Document</h3>
 
                 <div>
-                  <label className="text-xs font-bold text-slate-300 mb-1.5 block">Document Type</label>
+                  <label htmlFor="kyc-id-type" className="text-xs font-bold text-slate-300 mb-1.5 block">Document Type</label>
                   <select 
-                    value={formData.idType}
+                    id="kyc-id-type" name="kyc-id-type" value={formData.idType}
                     onChange={e => setFormData({...formData, idType: e.target.value})}
                     className="w-full bg-[#131E3D] border border-slate-700 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-[#00B4D8]"
                   >

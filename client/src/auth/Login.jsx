@@ -40,7 +40,7 @@ const Login = () => {
         </h2>
         <p className="mt-2 text-center text-sm text-secondary">
           Or{' '}
-          <Link to="/register" className="font-medium text-accent hover:text-opacity-80 transition">
+          <Link to="/register" className="font-medium text-secondary hover:text-opacity-80 transition">
             create a new account
           </Link>
         </p>
@@ -60,31 +60,37 @@ const Login = () => {
             )}
             
             <div>
-              <label className="block text-sm font-medium text-secondary">
+              <label htmlFor="login-email" className="block text-sm font-medium text-secondary">
                 Email address
               </label>
               <div className="mt-1">
                 <input
+                  id="login-email"
+                  name="email"
+                  autoComplete="email"
                   type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-secondary">
+              <label htmlFor="login-password" className="block text-sm font-medium text-secondary">
                 Password
               </label>
               <div className="mt-1 relative">
                 <input
+                  id="login-password"
+                  name="password"
+                  autoComplete="current-password"
                   type={showPassword ? 'text' : 'password'}
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="appearance-none block w-full px-3 py-2 pr-10 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm"
+                  className="appearance-none block w-full px-3 py-2 pr-10 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm"
                 />
                 <button
                   type="button"
@@ -99,7 +105,7 @@ const Login = () => {
 
             {totpRequired && (
               <div>
-                <label className="block text-sm font-medium text-secondary">
+                <label htmlFor="login-totp" className="block text-sm font-medium text-secondary">
                   Authenticator code (2FA)
                 </label>
                 <div className="mt-1">
@@ -112,7 +118,7 @@ const Login = () => {
                     value={totpCode}
                     onChange={(e) => setTotpCode(e.target.value)}
                     placeholder="6-digit code"
-                    className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-accent focus:border-accent sm:text-sm font-mono"
+                    className="appearance-none block w-full px-3 py-2 border border-blue-100 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-secondary focus:border-secondary sm:text-sm font-mono"
                   />
                 </div>
               </div>
@@ -126,7 +132,7 @@ const Login = () => {
                   type="checkbox"
                   checked={rememberMe}
                   onChange={(e) => setRememberMe(e.target.checked)}
-                  className="h-4 w-4 text-accent focus:ring-accent border-gray-300 rounded"
+                  className="h-4 w-4 text-secondary focus:ring-secondary border-gray-300 rounded"
                 />
                 <label htmlFor="remember-me" className="ml-2 block text-sm text-secondary">
                   Remember me
@@ -134,7 +140,7 @@ const Login = () => {
               </div>
 
               <div className="text-sm">
-                <Link to="/forgot-password" className="font-medium text-accent hover:text-opacity-80 transition">
+                <Link to="/forgot-password" className="font-medium text-secondary hover:text-opacity-80 transition">
                   Forgot your password?
                 </Link>
               </div>
@@ -144,7 +150,7 @@ const Login = () => {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-primary bg-accent hover:bg-opacity-90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-accent transition disabled:opacity-50"
+                className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-secondary hover:bg-opacity-90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary transition disabled:opacity-50"
               >
                 {loading ? 'Signing in...' : totpRequired ? 'Verify and sign in' : 'Sign in'}
               </button>

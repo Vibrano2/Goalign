@@ -200,7 +200,7 @@ const Wallet = () => {
           onClick={onClick}
           className="flex flex-col items-center gap-2 py-3 rounded-xl bg-blue-50/50 border border-blue-100 hover:bg-blue-50 transition min-w-0"
         >
-          <span className="w-10 h-10 rounded-full bg-white text-accent flex items-center justify-center shadow-sm shrink-0">
+          <span className="w-10 h-10 rounded-full bg-white text-secondary flex items-center justify-center shadow-sm shrink-0">
             <Icon size={20} />
           </span>
           <span className="text-xs sm:text-sm font-semibold text-primary truncate max-w-full">{label}</span>
@@ -238,7 +238,7 @@ const Wallet = () => {
               aria-label="Search coin"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-sm border border-blue-200 rounded-md focus:outline-none focus:border-accent bg-white"
+              className="w-full pl-9 pr-3 py-2 text-sm border border-blue-200 rounded-md focus:outline-none focus:border-secondary bg-white"
             />
           </div>
         </div>
@@ -247,7 +247,7 @@ const Wallet = () => {
         ) : error ? (
           <div className="px-4 py-8 text-center text-sm">
             <p className="text-red-500 mb-3">{error}</p>
-            <button type="button" onClick={reload} className="text-accent font-semibold hover:underline">
+            <button type="button" onClick={reload} className="text-secondary font-semibold hover:underline">
               Retry
             </button>
           </div>
@@ -442,7 +442,7 @@ const Wallet = () => {
         <button
           type="button"
           onClick={() => setActiveTab('Transaction History')}
-          className="mt-5 inline-flex items-center gap-2 text-sm font-semibold text-accent hover:underline"
+          className="mt-5 inline-flex items-center gap-2 text-sm font-semibold text-secondary hover:underline"
         >
           <History size={16} /> Transaction History
         </button>
@@ -458,7 +458,7 @@ const Wallet = () => {
       <button
         type="button"
         onClick={() => navigate(linkPath)}
-        className="text-sm font-semibold text-accent hover:underline"
+        className="text-sm font-semibold text-secondary hover:underline"
       >
         {linkLabel} →
       </button>
@@ -508,7 +508,7 @@ const Wallet = () => {
   const renderWithdraw = () => {
     const selectedAssetBalance =
       spotRows.find((b) => b.asset === withdrawAsset)?.available ?? 0;
-    const inputClass = 'w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent min-w-0';
+    const inputClass = 'w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-secondary min-w-0';
     return (
       <div className="bg-white p-5 sm:p-6 rounded-xl shadow-sm border border-blue-50 max-w-2xl mx-auto min-w-0">
         <h3 className="text-xl font-bold text-primary mb-6">Withdraw</h3>
@@ -549,7 +549,7 @@ const Wallet = () => {
             </div>
             <div className="relative">
               <input type="number" min="0" step="any" value={withdrawAmount} onChange={(e) => setWithdrawAmount(e.target.value)} placeholder="0.00" className={`${inputClass} font-mono`} />
-              <button onClick={() => setWithdrawAmount(String(selectedAssetBalance))} className="absolute right-3 top-3 text-accent font-bold text-sm hover:opacity-80">MAX</button>
+              <button onClick={() => setWithdrawAmount(String(selectedAssetBalance))} className="absolute right-3 top-3 text-secondary font-bold text-sm hover:opacity-80">MAX</button>
             </div>
           </div>
           <div>
@@ -599,6 +599,9 @@ const Wallet = () => {
           from_account: transferFrom,
           to_account: transferTo,
           amount: parseFloat(transferAmount),
+          // One key per submit attempt; a retry after a network
+          // error replays server-side instead of moving twice.
+          idempotency_key: crypto.randomUUID ? crypto.randomUUID() : `xfer_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
         }),
       });
       const data = await res.json();
@@ -628,7 +631,7 @@ const Wallet = () => {
       setTransferTo(temp);
     };
 
-    const selectClass = 'w-full bg-white px-3 py-2 rounded-lg border border-blue-200 font-bold text-primary text-sm focus:outline-none focus:ring-2 focus:ring-accent min-w-0';
+    const selectClass = 'w-full bg-white px-3 py-2 rounded-lg border border-blue-200 font-bold text-primary text-sm focus:outline-none focus:ring-2 focus:ring-secondary min-w-0';
 
     return (
       <div className="bg-white p-5 sm:p-6 rounded-xl shadow-sm border border-blue-50 max-w-2xl mx-auto min-w-0">
@@ -648,7 +651,7 @@ const Wallet = () => {
             <button
               onClick={swapAccounts}
               title="Swap From / To"
-              className="p-2.5 rounded-full bg-white shadow-sm border border-blue-200 text-accent hover:bg-blue-50 hover:scale-105 transition mt-4 shrink-0"
+              className="p-2.5 rounded-full bg-white shadow-sm border border-blue-200 text-secondary hover:bg-blue-50 hover:scale-105 transition mt-4 shrink-0"
             >
               ⇄
             </button>
@@ -667,7 +670,7 @@ const Wallet = () => {
             <select
               value={transferAsset}
               onChange={(e) => setTransferAsset(e.target.value)}
-              className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent font-bold min-w-0"
+              className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-secondary font-bold min-w-0"
             >
               <option value="USDT">USDT (Tether)</option>
               <option value="BTC">BTC (Bitcoin)</option>
@@ -680,7 +683,7 @@ const Wallet = () => {
             <div className="flex justify-between items-center gap-3 mb-1 min-w-0">
               <label className="block text-sm font-medium text-secondary">Transfer Amount</label>
               <span className="text-xs text-primary font-medium cursor-pointer truncate" onClick={() => setTransferAmount(String(availableBalance))}>
-                Available in {transferFrom.toUpperCase()}: <span className="font-bold text-accent">{masked(formatAmount(parseFloat(availableBalance)))} {transferAsset}</span>
+                Available in {transferFrom.toUpperCase()}: <span className="font-bold text-secondary">{masked(formatAmount(parseFloat(availableBalance)))} {transferAsset}</span>
               </span>
             </div>
             <div className="relative">
@@ -689,12 +692,12 @@ const Wallet = () => {
                 value={transferAmount}
                 onChange={(e) => setTransferAmount(e.target.value)}
                 placeholder="0.00"
-                className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-accent font-mono text-base min-w-0"
+                className="w-full px-4 py-3 rounded-md border border-blue-200 focus:outline-none focus:ring-2 focus:ring-secondary font-mono text-base min-w-0"
               />
               <button
                 type="button"
                 onClick={() => setTransferAmount(String(availableBalance))}
-                className="absolute right-3 top-3 text-accent font-bold text-sm hover:opacity-80"
+                className="absolute right-3 top-3 text-secondary font-bold text-sm hover:opacity-80"
               >
                 MAX
               </button>
@@ -705,7 +708,7 @@ const Wallet = () => {
                   key={pct}
                   type="button"
                   onClick={() => setTransferAmount((parseFloat(availableBalance) * pct).toFixed(4))}
-                  className="py-1 text-xs font-semibold bg-gray-100 hover:bg-blue-50 text-secondary hover:text-accent rounded transition"
+                  className="py-1 text-xs font-semibold bg-gray-100 hover:bg-blue-50 text-secondary hover:text-secondary rounded transition"
                 >
                   {pct * 100}%
                 </button>
@@ -740,7 +743,7 @@ const Wallet = () => {
     <div className="bg-white rounded-xl shadow-sm border border-blue-50 overflow-hidden min-w-0">
       <div className="p-4 border-b border-blue-50 flex justify-between items-center gap-3 bg-blue-50/20">
         <h3 className="font-bold text-primary min-w-0 truncate">Withdrawal Requests &amp; Settlements</h3>
-        <button onClick={fetchWithdrawals} className="text-xs text-accent font-semibold hover:underline shrink-0">Refresh</button>
+        <button onClick={fetchWithdrawals} className="text-xs text-secondary font-semibold hover:underline shrink-0">Refresh</button>
       </div>
       {withdrawals.length === 0 ? (
         <div className="p-12 text-center text-secondary">No recent withdrawal transactions found.</div>
@@ -827,7 +830,7 @@ const Wallet = () => {
           <button
             type="button"
             onClick={() => setActiveTab('Overview')}
-            className="mb-4 inline-flex items-center gap-2 text-sm font-semibold text-accent hover:underline"
+            className="mb-4 inline-flex items-center gap-2 text-sm font-semibold text-secondary hover:underline"
           >
             <ArrowLeft size={16} /> Back to Overview
           </button>

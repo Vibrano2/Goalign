@@ -301,6 +301,8 @@ class P2PEscrowTests(TestCase):
             username='p2p-admin', email='p2p-admin@example.com',
             password=PASSWORD, is_staff=True)
         staff.groups.add(Group.objects.get_or_create(name='ADMIN')[0])
+        GoalignAccount.objects.get_or_create(
+            email=staff.email, defaults={'is_admin': True})
         admin_client = Client()
         admin_client.force_login(staff)
         admin_client.post('/admin/api/p2p-dispute-action/', {
@@ -326,6 +328,8 @@ class P2PEscrowTests(TestCase):
             username='p2p-admin2', email='p2p-admin2@example.com',
             password=PASSWORD, is_staff=True)
         staff.groups.add(Group.objects.get_or_create(name='ADMIN')[0])
+        GoalignAccount.objects.get_or_create(
+            email=staff.email, defaults={'is_admin': True})
         admin_client = Client()
         admin_client.force_login(staff)
         admin_client.post('/admin/api/p2p-dispute-action/', {
@@ -350,6 +354,8 @@ class P2PEscrowTests(TestCase):
             username='p2p-admin3', email='p2p-admin3@example.com',
             password=PASSWORD, is_staff=True)
         staff.groups.add(Group.objects.get_or_create(name='ADMIN')[0])
+        GoalignAccount.objects.get_or_create(
+            email=staff.email, defaults={'is_admin': True})
         admin_client = Client()
         admin_client.force_login(staff)
         admin_client.post('/admin/api/p2p-dispute-action/', {

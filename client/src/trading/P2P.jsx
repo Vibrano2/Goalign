@@ -210,6 +210,10 @@ const P2P = () => {
         <button onClick={() => setView('post')} className={`pb-1 px-2 ${view === 'post' ? 'border-b-2 border-white opacity-100' : 'opacity-70'}`}>Post an Ad</button>
       </div>
 
+      <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-3 text-xs leading-relaxed">
+        Ads below are listings only. Ordering may be gated or unavailable for your account, and an ad does not guarantee a completed trade, price or payment. Check the confirmation screen before ordering, and never pay outside the process shown there.
+      </div>
+
       {view === 'market' && (
         <>
           {/* Blue Header matching VIP aesthetic */}

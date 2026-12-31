@@ -10,7 +10,7 @@ const About = () => {
         <div className="container mx-auto max-w-4xl relative z-10 text-center">
           <h1 className="text-4xl md:text-5xl font-bold mb-6">About Goalign</h1>
           <p className="text-xl text-blue-100 max-w-2xl mx-auto leading-relaxed">
-            We're on a mission to democratize finance by building the most powerful, transparent, and secure crypto trading platform in the world.
+            Goalign lets you view digital asset markets and manage a crypto account. Some features may be gated or unavailable, and crypto prices are volatile: you can lose money.
           </p>
         </div>
       </div>
@@ -21,50 +21,50 @@ const About = () => {
           
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mb-16">
             <div className="text-center">
-              <div className="w-16 h-16 bg-blue-50 text-accent rounded-full flex items-center justify-center mx-auto mb-4">
+              <div className="w-16 h-16 bg-blue-50 text-secondary rounded-full flex items-center justify-center mx-auto mb-4">
                 <Shield size={32} />
               </div>
-              <h3 className="font-bold text-primary text-lg mb-2">Secure by Design</h3>
-              <p className="text-secondary text-sm">Industry-leading encryption, cold storage, and non-custodial Web3 options.</p>
+              <h3 className="font-bold text-primary text-lg mb-2">Account security</h3>
+              <p className="text-secondary text-sm">Use a strong, unique password and enable two-factor authentication where available. No platform can remove all risk.</p>
             </div>
             <div className="text-center">
-              <div className="w-16 h-16 bg-blue-50 text-accent rounded-full flex items-center justify-center mx-auto mb-4">
+              <div className="w-16 h-16 bg-blue-50 text-secondary rounded-full flex items-center justify-center mx-auto mb-4">
                 <Activity size={32} />
               </div>
-              <h3 className="font-bold text-primary text-lg mb-2">Lightning Fast</h3>
-              <p className="text-secondary text-sm">Institutional-grade matching engine capable of millions of trades per second.</p>
+              <h3 className="font-bold text-primary text-lg mb-2">Markets in one place</h3>
+              <p className="text-secondary text-sm">See market prices and account balances in one dashboard. Prices shown may be delayed or unavailable.</p>
             </div>
             <div className="text-center">
-              <div className="w-16 h-16 bg-blue-50 text-accent rounded-full flex items-center justify-center mx-auto mb-4">
+              <div className="w-16 h-16 bg-blue-50 text-secondary rounded-full flex items-center justify-center mx-auto mb-4">
                 <Lock size={32} />
               </div>
-              <h3 className="font-bold text-primary text-lg mb-2">Fully Compliant</h3>
-              <p className="text-secondary text-sm">Working with regulators globally to ensure a safe ecosystem for all users.</p>
+              <h3 className="font-bold text-primary text-lg mb-2">Honest status</h3>
+              <p className="text-secondary text-sm">Our operating entity and regulatory details are still to be published before launch. Do not rely on Goalign as a regulated service until they are.</p>
             </div>
           </div>
 
           <div className="prose prose-blue max-w-none text-secondary">
             <h2 className="text-2xl font-bold text-primary mb-4">Our Story</h2>
             <p className="mb-6 leading-relaxed">
-              Founded in 2024, Goalign was built by a team of Wall Street quantitative analysts and blockchain engineers who saw a gap in the market. While there were many crypto exchanges, none offered the seamless blend of centralized institutional liquidity with decentralized Web3 autonomy.
+              Goalign is being built as a straightforward way to follow digital asset markets and manage an account. We are still completing the legal and operational details required before a full launch, including publishing the operating entity.
             </p>
             <p className="mb-6 leading-relaxed">
-              Today, Goalign serves traders globally, offering a comprehensive suite of tools ranging from zero-fee spot trading and high-leverage derivatives to automated copy trading and passive yield generation.
+              Features such as trading, earn products and copy trading may be limited, gated or unavailable depending on your account and location. Fees, where they apply, are shown in the product before you confirm. Nothing on Goalign is a promise of profit.
             </p>
             
             <h2 className="text-2xl font-bold text-primary mb-4 mt-8">Our Core Values</h2>
             <ul className="space-y-4">
               <li className="flex items-start">
-                <span className="text-accent mr-3 mt-1 font-bold">1.</span>
+                <span className="text-secondary mr-3 mt-1 font-bold">1.</span>
                 <span><strong>User First:</strong> Every product decision we make starts with how it benefits our users.</span>
               </li>
               <li className="flex items-start">
-                <span className="text-accent mr-3 mt-1 font-bold">2.</span>
-                <span><strong>Radical Transparency:</strong> We publish real-time proof of reserves and maintain open communication channels.</span>
+                <span className="text-secondary mr-3 mt-1 font-bold">2.</span>
+                <span><strong>Transparency:</strong> We aim to publish our entity, fees and product limits clearly, and to label anything unavailable as unavailable.</span>
               </li>
               <li className="flex items-start">
-                <span className="text-accent mr-3 mt-1 font-bold">3.</span>
-                <span><strong>Relentless Innovation:</strong> We move fast, ship daily, and constantly push the boundaries of DeFi and CeFi.</span>
+                <span className="text-secondary mr-3 mt-1 font-bold">3.</span>
+                <span><strong>Care with money:</strong> Clear risk warnings come before growth claims. If a rate or feature is not confirmed, we say so.</span>
               </li>
             </ul>
           </div>

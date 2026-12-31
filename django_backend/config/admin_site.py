@@ -13,6 +13,7 @@ from django.contrib import messages
 from django.db.models import Sum, Count, F, Q
 from django.db import transaction
 from django.views.decorators.http import require_POST
+from django.utils.http import url_has_allowed_host_and_scheme
 
 from apps.authentication.models import (
     AccountSecurity, GoalignAccount, GoalignProfile, VipActivation,
@@ -34,6 +35,20 @@ from apps.ledger.services import (
     unlock_funds,
 )
 from apps.wallets.services import complete_withdrawal, reject_withdrawal
+from apps.audit.export import sanitize_csv_cell
+
+
+
+class _SanitizingCsvWriter:
+    """csv.writer wrapper that neutralizes formula injection in
+    every cell (user-controlled emails, addresses, metadata)."""
+
+    def __init__(self, fileobj):
+        self._writer = csv.writer(fileobj)
+
+    def writerow(self, row):
+        return self._writer.writerow(
+            [sanitize_csv_cell(cell) for cell in row])
 
 
 class GoalingSuperAdminSite(admin.AdminSite):
@@ -71,6 +86,51 @@ class GoalingSuperAdminSite(admin.AdminSite):
         # action APIs: ADMIN/SUPERADMIN group or account is_admin.
         if not self._is_goaling_admin(request):
             return HttpResponseForbidden('Goaling admin access required.')
+        return None
+
+    def _safe_next(self, request, default):
+        """Validate the post-action ``next`` redirect target.
+
+        Only same-host URLs are honoured; anything else (absolute
+        off-site, protocol-relative, javascript:) falls back to the
+        queue default instead of becoming an open redirect.
+        """
+        next_url = request.POST.get('next') or default
+        if url_has_allowed_host_and_scheme(
+                next_url, allowed_hosts={request.get_host()},
+                require_https=request.is_secure()):
+            return next_url
+        return default
+
+    def _step_up_error(self, request, action_label):
+        """TOTP step-up for sensitive Django-admin actions.
+
+        Returns an error message, or None to proceed. Fails closed
+        when the admin's Goaling account cannot be resolved (no
+        account means no 2FA state to check), and requires a valid
+        authenticator code when that account has 2FA enabled --
+        the same pattern deposit approval already used.
+        """
+        admin_account = self._admin_account_for(request)
+        if admin_account is None:
+            return (
+                'Your admin account could not be resolved, so this '
+                'action is blocked. Sign in with the Goaling admin '
+                'account and try again.')
+        sec = get_security(admin_account)
+        if sec and sec.totp_enabled:
+            code = (request.POST.get('totp_code') or '').strip()
+            if not code:
+                return (
+                    'Enter the 6-digit code from your authenticator '
+                    f'app to {action_label}.')
+            with transaction.atomic():
+                locked = (AccountSecurity.objects
+                          .select_for_update()
+                          .get(account=admin_account))
+                ok = check_totp(locked, code)
+            if not ok:
+                return 'Invalid authenticator code.'
         return None
 
     def get_urls(self):
@@ -172,6 +232,12 @@ class GoalingSuperAdminSite(admin.AdminSite):
 
     def each_context(self, request):
         context = super().each_context(request)
+        # Dashboard metrics are financial data: Goaling admins only.
+        # Plain staff sessions get an empty metrics dict on every
+        # admin page (audit: staff-only dashboard gate).
+        if not self._is_goaling_admin(request):
+            context['metrics'] = {}
+            return context
         try:
             context['metrics'] = self.get_dashboard_metrics()
         except Exception:
@@ -379,6 +445,9 @@ class GoalingSuperAdminSite(admin.AdminSite):
         }
 
     def index(self, request, extra_context=None):
+        denied = self._forbid_non_goaling_admin(request)
+        if denied:
+            return denied
         extra_context = extra_context or {}
         
         # 1. Financial & Operational KPIs
@@ -539,31 +608,20 @@ class GoalingSuperAdminSite(admin.AdminSite):
         action = request.POST.get('action')
         deposit_id = request.POST.get('deposit_id')
         note = request.POST.get('reason', '')
-        next_url = request.POST.get('next', '/admin/deposits-queue/')
+        next_url = self._safe_next(request, '/admin/deposits-queue/')
         admin_account = self._admin_account_for(request)
 
-        # Same step-up as the React admin API: approving credits
-        # real balance, so a TOTP code is required when the admin
-        # account has 2FA enabled.
-        if action == 'approve' and admin_account is not None:
-            sec = get_security(admin_account)
-            if sec and sec.totp_enabled:
-                code = (request.POST.get('totp_code') or '').strip()
-                if not code:
-                    messages.error(
-                        request,
-                        'Enter the 6-digit code from your '
-                        'authenticator app to approve a deposit.')
-                    return redirect(next_url)
-                with transaction.atomic():
-                    locked = (AccountSecurity.objects
-                              .select_for_update()
-                              .get(account=admin_account))
-                    ok = check_totp(locked, code)
-                if not ok:
-                    messages.error(
-                        request, 'Invalid authenticator code.')
-                    return redirect(next_url)
+        # Same step-up as the React admin API for both outcomes:
+        # approving credits real balance and rejecting burns the
+        # claim, so a TOTP code is required when the admin account
+        # has 2FA enabled, and an unresolved admin identity fails
+        # closed.
+        if action in ('approve', 'reject'):
+            step_up_error = self._step_up_error(
+                request, f'{action} a deposit')
+            if step_up_error:
+                messages.error(request, step_up_error)
+                return redirect(next_url)
 
         # Exact same audited services as the React admin API:
         # self-approval blocked, supplied txid verified on-chain
@@ -677,7 +735,7 @@ class GoalingSuperAdminSite(admin.AdminSite):
 
         if report_type == 'ledger':
             response['Content-Disposition'] = f'attachment; filename="goalign_ledger_journal_{timestamp}.csv"'
-            writer = csv.writer(response)
+            writer = _SanitizingCsvWriter(response)
             writer.writerow(['ENTRY_ID', 'TX_ID', 'TRANSACTION_TYPE', 'REFERENCE_ID', 'TX_STATUS', 'USER_EMAIL', 'ACCOUNT_TYPE', 'ASSET', 'DIRECTION', 'AMOUNT', 'CREATED_AT'])
             qs = LedgerEntry.objects.select_related('ledger_transaction', 'user').order_by('-created_at')
             if start_dt:
@@ -703,7 +761,7 @@ class GoalingSuperAdminSite(admin.AdminSite):
 
         elif report_type == 'audit':
             response['Content-Disposition'] = f'attachment; filename="goalign_regulatory_audit_trail_{timestamp}.csv"'
-            writer = csv.writer(response)
+            writer = _SanitizingCsvWriter(response)
             writer.writerow(['AUDIT_ID', 'TIMESTAMP', 'ACTOR_EMAIL', 'ACTION', 'TARGET_TYPE', 'TARGET_IDENTIFIER', 'REQUEST_ID', 'METADATA'])
             qs = AuditLog.objects.select_related('actor').order_by('-timestamp')
             if start_dt:
@@ -726,7 +784,7 @@ class GoalingSuperAdminSite(admin.AdminSite):
 
         elif report_type == 'trades':
             response['Content-Disposition'] = f'attachment; filename="goalign_trades_reconciliation_{timestamp}.csv"'
-            writer = csv.writer(response)
+            writer = _SanitizingCsvWriter(response)
             writer.writerow(['TRADE_ID', 'ORDER_ID', 'USER_EMAIL', 'SYMBOL', 'SIDE', 'PRICE', 'AMOUNT', 'FEE', 'CREATED_AT'])
             qs = Trade.objects.select_related('user', 'order').order_by('-created_at')
             if start_dt:
@@ -749,7 +807,7 @@ class GoalingSuperAdminSite(admin.AdminSite):
 
         elif report_type == 'balances':
             response['Content-Disposition'] = f'attachment; filename="goalign_balances_snapshot_{timestamp}.csv"'
-            writer = csv.writer(response)
+            writer = _SanitizingCsvWriter(response)
             writer.writerow(['BALANCE_ID', 'USER_EMAIL', 'ASSET', 'ACCOUNT_TYPE', 'TOTAL', 'AVAILABLE', 'LOCKED', 'UPDATED_AT'])
             qs = Balance.objects.select_related('user').order_by('asset', 'account_type')
             for b in qs:
@@ -767,7 +825,7 @@ class GoalingSuperAdminSite(admin.AdminSite):
 
         elif report_type == 'withdrawals':
             response['Content-Disposition'] = f'attachment; filename="goalign_withdrawals_reconciliation_{timestamp}.csv"'
-            writer = csv.writer(response)
+            writer = _SanitizingCsvWriter(response)
             writer.writerow(['WITHDRAWAL_UUID', 'USER_EMAIL', 'ASSET', 'AMOUNT', 'NETWORK', 'ADDRESS', 'STATUS', 'PROVIDER_TXID', 'CREATED_AT', 'UPDATED_AT'])
             qs = WithdrawalRequest.objects.select_related('user').order_by('-created_at')
             if start_dt:
@@ -791,7 +849,7 @@ class GoalingSuperAdminSite(admin.AdminSite):
 
         elif report_type == 'p2p':
             response['Content-Disposition'] = f'attachment; filename="goalign_p2p_orders_{timestamp}.csv"'
-            writer = csv.writer(response)
+            writer = _SanitizingCsvWriter(response)
             writer.writerow(['ORDER_ID', 'BUYER_EMAIL', 'SELLER_EMAIL', 'ASSET', 'CRYPTO_AMOUNT', 'FIAT', 'FIAT_AMOUNT', 'PRICE', 'PAYMENT_METHOD', 'STATUS', 'CREATED_AT', 'UPDATED_AT'])
             qs = P2POrder.objects.select_related('buyer', 'seller').order_by('-created_at')
             if start_dt:
@@ -889,7 +947,7 @@ class GoalingSuperAdminSite(admin.AdminSite):
             else:
                 messages.warning(request, f"KYC Application for {account.email} rejected. Reason: {reason or 'Incomplete documentation'}")
 
-        next_url = request.POST.get('next', '/admin/kyc-queue/')
+        next_url = self._safe_next(request, '/admin/kyc-queue/')
         return redirect(next_url)
 
     def withdrawal_action_api(self, request):
@@ -900,7 +958,13 @@ class GoalingSuperAdminSite(admin.AdminSite):
         wd_uuid = request.POST.get('withdrawal_uuid')
         action = request.POST.get('action') # 'approve' | 'reject'
         reason = request.POST.get('reason', '')
-        next_url = request.POST.get('next', '/admin/withdrawals-queue/')
+        next_url = self._safe_next(request, '/admin/withdrawals-queue/')
+        if action in ('approve', 'reject'):
+            step_up_error = self._step_up_error(
+                request, f'{action} a withdrawal')
+            if step_up_error:
+                messages.error(request, step_up_error)
+                return redirect(next_url)
 
         # Single row-locked path shared with the React admin API
         # (apps.wallets.services): status is re-checked under the
@@ -968,7 +1032,8 @@ class GoalingSuperAdminSite(admin.AdminSite):
             )
             messages.success(request, f"User account {account.email} has been activated.")
 
-        return redirect(request.POST.get('next', '/admin/authentication/goalignaccount/'))
+        return redirect(self._safe_next(
+            request, '/admin/authentication/goalignaccount/'))
 
     def p2p_dispute_action_api(self, request):
         if not self._is_goaling_admin(request):
@@ -978,10 +1043,16 @@ class GoalingSuperAdminSite(admin.AdminSite):
         order_id = request.POST.get('order_id')
         action = request.POST.get('action')  # 'release_to_buyer' | 'refund_to_seller'
         reason = request.POST.get('reason', '').strip()
-        next_url = request.POST.get('next', '/admin/p2p-disputes/')
+        next_url = self._safe_next(request, '/admin/p2p-disputes/')
 
         if action not in ('release_to_buyer', 'refund_to_seller'):
             messages.error(request, 'Invalid action.')
+            return redirect(next_url)
+
+        step_up_error = self._step_up_error(
+            request, 'resolve a P2P dispute')
+        if step_up_error:
+            messages.error(request, step_up_error)
             return redirect(next_url)
 
         # Release/refund actually moves the escrow locked at order

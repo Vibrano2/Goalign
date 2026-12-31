@@ -129,31 +129,47 @@ def check_safe_password(profile, raw):
     """Verify the safe password with per-account lockout.
 
     Returns (ok, error_code) where error_code is None, 'not_set',
-    'locked' or 'invalid'. Caller must hold no assumptions about
-    timing; wrong attempts are counted on the profile row.
+    'locked' or 'invalid'. The profile row is re-read under
+    SELECT FOR UPDATE so concurrent guesses cannot lose attempt
+    increments (a stale in-memory copy previously reset the
+    counter). Existing safe passwords set under the old 6-char
+    minimum keep working: strength rules apply only when setting
+    a new one.
     """
-    if not profile.safe_password_hash:
-        return False, 'not_set'
-    now = timezone.now()
-    if profile.safe_locked_until and profile.safe_locked_until > now:
-        return False, 'locked'
-    if isinstance(raw, str) and raw and check_password(
-            raw, profile.safe_password_hash):
-        if profile.safe_failed_attempts or profile.safe_locked_until:
-            profile.safe_failed_attempts = 0
-            profile.safe_locked_until = None
-            profile.save(update_fields=[
-                'safe_failed_attempts', 'safe_locked_until', 'updated_at'])
-        return True, None
-    profile.safe_failed_attempts = (profile.safe_failed_attempts or 0) + 1
-    if profile.safe_failed_attempts >= SAFE_MAX_ATTEMPTS:
-        profile.safe_locked_until = now + SAFE_LOCKOUT
-        profile.safe_failed_attempts = 0
-        profile.save(update_fields=[
-            'safe_failed_attempts', 'safe_locked_until', 'updated_at'])
-        return False, 'locked'
-    profile.save(update_fields=['safe_failed_attempts', 'updated_at'])
-    return False, 'invalid'
+    with transaction.atomic():
+        locked = (MemberProfile.objects.select_for_update()
+                  .filter(pk=profile.pk).first())
+        if locked is None or not locked.safe_password_hash:
+            return False, 'not_set'
+        now = timezone.now()
+        if locked.safe_locked_until and locked.safe_locked_until > now:
+            return False, 'locked'
+        if isinstance(raw, str) and raw and check_password(
+                raw, locked.safe_password_hash):
+            if locked.safe_failed_attempts or locked.safe_locked_until:
+                locked.safe_failed_attempts = 0
+                locked.safe_locked_until = None
+                locked.save(update_fields=[
+                    'safe_failed_attempts', 'safe_locked_until',
+                    'updated_at'])
+            profile.safe_failed_attempts = locked.safe_failed_attempts
+            profile.safe_locked_until = locked.safe_locked_until
+            return True, None
+        locked.safe_failed_attempts = (
+            locked.safe_failed_attempts or 0) + 1
+        if locked.safe_failed_attempts >= SAFE_MAX_ATTEMPTS:
+            locked.safe_locked_until = now + SAFE_LOCKOUT
+            locked.safe_failed_attempts = 0
+            locked.save(update_fields=[
+                'safe_failed_attempts', 'safe_locked_until',
+                'updated_at'])
+            profile.safe_failed_attempts = locked.safe_failed_attempts
+            profile.safe_locked_until = locked.safe_locked_until
+            return False, 'locked'
+        locked.save(update_fields=[
+            'safe_failed_attempts', 'updated_at'])
+        profile.safe_failed_attempts = locked.safe_failed_attempts
+        return False, 'invalid'
 
 
 def package_payload(level):

@@ -1,9 +1,34 @@
 import csv
 import json
+import re
 from decimal import Decimal
 from datetime import datetime, date
 from django.http import HttpResponse
 from django.utils import timezone
+
+_FORMULA_LEADERS = ('=', '+', '-', '@', '|', '%')
+_PLAIN_NUMBER_RE = re.compile(r'^-?\d+(\.\d+)?$')
+
+
+def sanitize_csv_cell(value):
+    """Neutralize spreadsheet formula injection (CSV injection).
+
+    A cell whose first non-whitespace character is one of
+    ``= + - @ | %`` (or which starts with a tab/CR that a
+    spreadsheet strips before evaluating) is prefixed with a
+    single quote so Excel/Sheets render it as text. Plain numbers
+    (including negatives) are left alone so numeric columns stay
+    numeric. Non-strings pass through unchanged.
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    if _PLAIN_NUMBER_RE.match(value.strip()):
+        return value
+    stripped = value.lstrip(' \t\r\n')
+    if value[0] in ('\t', '\r') or (
+            stripped and stripped[0] in _FORMULA_LEADERS):
+        return "'" + value
+    return value
 
 
 def serialize_csv_val(val):
@@ -14,12 +39,12 @@ def serialize_csv_val(val):
     if isinstance(val, Decimal):
         return f"{val:.8f}".rstrip('0').rstrip('.') if '.' in f"{val:.8f}" else str(val)
     if isinstance(val, dict) or isinstance(val, list):
-        return json.dumps(val, ensure_ascii=False)
+        return sanitize_csv_cell(json.dumps(val, ensure_ascii=False))
     if hasattr(val, 'email'):
-        return val.email
+        return sanitize_csv_cell(val.email)
     if hasattr(val, 'username'):
-        return val.username
-    return str(val)
+        return sanitize_csv_cell(val.username)
+    return sanitize_csv_cell(str(val))
 
 
 def export_as_csv_action(description="Export Selected as Audit CSV", fields=None, exclude=None, filename_prefix=None):

@@ -1,5 +1,6 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
+import { useEffect } from 'react';
 import Navigation from './components/Navigation';
 import BottomNav from './components/BottomNav';
 import Footer from './components/Footer';
@@ -31,7 +32,51 @@ import About from './info/About';
 import TermsOfService from './legal/TermsOfService';
 import PrivacyPolicy from './legal/PrivacyPolicy';
 import HelpCenter from './info/HelpCenter';
+import AmlPolicy from './legal/AmlPolicy';
+import RiskDisclosure from './legal/RiskDisclosure';
+import CookiePolicy from './legal/CookiePolicy';
+import RefundPolicy from './legal/RefundPolicy';
+import AccountDeletion from './legal/AccountDeletion';
 import ScrollToTop from './components/ScrollToTop';
+
+const ROUTE_TITLES = {
+  '/': 'Goalign | Digital asset markets and account',
+  '/about': 'About | Goalign',
+  '/help': 'Help Center | Goalign',
+  '/terms': 'Terms of Service | Goalign',
+  '/privacy': 'Privacy Policy | Goalign',
+  '/aml': 'AML Policy (draft) | Goalign',
+  '/risk': 'Risk Disclosure | Goalign',
+  '/cookies': 'Cookie Policy | Goalign',
+  '/refund': 'Refund Policy | Goalign',
+  '/account-deletion': 'Account Deletion | Goalign',
+  '/login': 'Log In | Goalign',
+  '/register': 'Create Account | Goalign',
+  '/forgot-password': 'Forgot Password | Goalign',
+  '/verify-email': 'Verify Email | Goalign',
+  '/trade': 'Trade | Goalign',
+  '/futures': 'Futures | Goalign',
+  '/earn': 'Earn | Goalign',
+  '/invest': 'Invest | Goalign',
+  '/wallet': 'Wallet | Goalign',
+  '/profile': 'Profile | Goalign',
+  '/kyc': 'Identity Verification | Goalign',
+  '/p2p': 'P2P | Goalign',
+  '/copy-trading': 'Copy Trading | Goalign',
+  '/vip': 'VIP | Goalign',
+  '/yields': 'Yields | Goalign',
+  '/options': 'Options | Goalign',
+  '/plugin': 'Custom Plugin | Goalign',
+  '/coming-soon': 'Not Available Yet | Goalign',
+};
+
+function RouteTitle() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    document.title = ROUTE_TITLES[pathname] || 'Goalign';
+  }, [pathname]);
+  return null;
+}
 
 function isAdminSubdomain() {
   if (typeof window === 'undefined') return false;
@@ -54,6 +99,7 @@ function App() {
     return (
       <Router>
         <ScrollToTop />
+        <RouteTitle />
         <div className="app-container min-h-screen bg-[#070B19] flex flex-col">
           <main className="flex-1 min-w-0 w-full max-w-full">
             <Routes>
@@ -72,6 +118,7 @@ function App() {
   return (
     <Router>
       <ScrollToTop />
+      <RouteTitle />
         <div className="app-container min-h-screen bg-background flex flex-col pb-16 md:pb-0 w-full max-w-full min-w-0 overflow-x-clip">
           <Navigation />
           <main className="flex-1">
@@ -105,6 +152,11 @@ function App() {
               <Route path="/terms" element={<TermsOfService />} />
               <Route path="/privacy" element={<PrivacyPolicy />} />
               <Route path="/help" element={<HelpCenter />} />
+              <Route path="/aml" element={<AmlPolicy />} />
+              <Route path="/risk" element={<RiskDisclosure />} />
+              <Route path="/cookies" element={<CookiePolicy />} />
+              <Route path="/refund" element={<RefundPolicy />} />
+              <Route path="/account-deletion" element={<AccountDeletion />} />
               
               {/* Catch-all for coming soon pages */}
               <Route path="/coming-soon" element={<ComingSoon />} />

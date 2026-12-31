@@ -94,6 +94,11 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 TEST_RUNNER = 'config.test_runner.PostgresFinancialTestRunner'
 
 REST_FRAMEWORK = {
+    # Trusted proxy hops for client-IP/throttle identity. Default 0:
+    # X-Forwarded-For is client-spoofable unless a known proxy strips
+    # it, so only raise DRF_NUM_PROXIES behind a trusted proxy that
+    # sets the header itself (audit: throttle IP spoofing).
+    'NUM_PROXIES': int(os.getenv('DRF_NUM_PROXIES', '0')),
     # API auth is JWT only. Django admin keeps using session auth via
     # middleware, independent of DRF authentication classes.
     'DEFAULT_AUTHENTICATION_CLASSES': (

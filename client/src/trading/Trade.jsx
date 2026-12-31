@@ -588,7 +588,7 @@ const Trade = () => {
                 {SPOT_SYMBOLS.map(sym => (
                   <div 
                     key={sym} 
-                    className={`px-4 py-2 cursor-pointer hover:bg-blue-50 font-bold transition ${symbol === sym ? 'text-accent bg-blue-50' : 'text-primary'}`}
+                    className={`px-4 py-2 cursor-pointer hover:bg-blue-50 font-bold transition ${symbol === sym ? 'text-secondary bg-blue-50' : 'text-primary'}`}
                     onClick={() => {
                       setSymbol(sym);
                       setTicker({ p: '0.00', c: '0.00', h: '0.00', l: '0.00', v: '0.00' });
@@ -637,7 +637,7 @@ const Trade = () => {
                   <button
                     key={tf.value}
                     onClick={() => setIntervalVal(tf.value)}
-                    className={`px-2.5 py-1 rounded-md transition ${interval === tf.value ? 'bg-[#00B4D8] text-white font-bold shadow-sm' : 'text-gray-500 hover:text-primary hover:bg-gray-100'}`}
+                    className={`px-2.5 py-1 rounded-md transition ${interval === tf.value ? 'bg-[#0077B6] text-white font-bold shadow-sm' : 'text-gray-500 hover:text-primary hover:bg-gray-100'}`}
                   >
                     {tf.label}
                   </button>
@@ -817,7 +817,7 @@ const Trade = () => {
                       type="button"
                       key={pct}
                       onClick={() => handleSliderChange({ target: { value: pct } })}
-                      className={`py-1 text-[11px] font-bold rounded-md border transition ${sliderValue === pct ? 'bg-[#00B4D8] text-white border-[#00B4D8] shadow-sm' : 'bg-gray-50 border-blue-100/60 text-gray-600 hover:bg-blue-50'}`}
+                      className={`py-1 text-[11px] font-bold rounded-md border transition ${sliderValue === pct ? 'bg-[#0077B6] text-white border-[#0077B6] shadow-sm' : 'bg-gray-50 border-blue-100/60 text-gray-600 hover:bg-blue-50'}`}
                     >
                       {pct}%
                     </button>

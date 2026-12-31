@@ -4,25 +4,38 @@ import { Link } from 'react-router-dom';
 
 const HelpCenter = () => {
   const [openFaq, setOpenFaq] = useState(null);
+  const [query, setQuery] = useState('');
   
   const faqs = [
     {
       question: "How long does KYC verification take?",
-      answer: "Standard KYC verification typically takes 5-10 minutes. In some cases where manual review is required, it may take up to 24-48 hours. Please ensure your submitted documents are clear and readable."
+      answer: "Verification is reviewed manually and timing varies. We do not promise a completion time. Make sure your documents are clear and readable, and check your verification status in the app."
     },
     {
       question: "What are the fees for trading?",
-      answer: "Goalign offers highly competitive fees. Spot trading begins at 0.1% maker/taker, and Futures trading begins at 0.02% maker and 0.05% taker. VIP users enjoy even lower tier-based fees."
+      answer: "Fees depend on the product and your VIP level, and are shown in the product before you confirm. Trading is not zero-fee: check the fee shown on the trade screen and the VIP page for your level before trading."
     },
     {
       question: "How do I withdraw my funds to a bank account?",
-      answer: "Currently, direct fiat withdrawals are supported in select regions via our P2P market or integrated payment gateways. Alternatively, you can withdraw crypto directly to your personal wallet."
+      answer: "Fiat withdrawal availability depends on your region and account and may not be available. Where crypto withdrawal is enabled for an asset, you can withdraw to your own wallet from the Wallet page. Availability is shown there."
     },
     {
       question: "Is my cryptocurrency safe on Goalign?",
-      answer: "Yes. Goalign uses bank-grade encryption and stores 95% of user funds in offline cold storage. We also offer non-custodial Web3 wallet options for users who wish to hold their own private keys."
+      answer: "No platform can guarantee safety. Crypto prices are volatile, accounts can be targeted by attackers, and balances held on a platform carry platform risk. Use a strong unique password, enable two-factor authentication where available, and only keep funds you can afford to lose. See the Risk Disclosure."
+    },
+    {
+      question: "Are Earn, Invest and Copy Trading guaranteed?",
+      answer: "No. Rates shown for earn, invest or copy products are illustrative or variable unless the product screen confirms otherwise at the time you act. Returns are not guaranteed, products may be gated or unavailable, and you can lose principal. See the Risk Disclosure."
+    },
+    {
+      question: "How do I delete my account?",
+      answer: "Account deletion is handled by support for now. Email support@goaling.us from your account email and ask for deletion. See the Account Deletion page for what to include."
     }
   ];
+  const visibleFaqs = faqs.filter((faq) => {
+    const q = query.trim().toLowerCase();
+    return !q || faq.question.toLowerCase().includes(q) || faq.answer.toLowerCase().includes(q);
+  });
 
   return (
     <div className="bg-background min-h-screen pb-20">
@@ -33,14 +46,18 @@ const HelpCenter = () => {
           <h1 className="text-4xl md:text-5xl font-bold mb-6">How can we help you?</h1>
           
           <div className="max-w-2xl mx-auto relative mt-8 shadow-2xl">
-            <input 
-              type="text" 
-              placeholder="Search for articles, guides, or questions..." 
-              className="w-full px-6 py-5 rounded-2xl text-gray-800 text-lg focus:outline-none focus:ring-4 focus:ring-accent/50 pr-16"
+            <label htmlFor="help-search" className="sr-only">Search frequently asked questions</label>
+            <input
+              id="help-search"
+              type="search"
+              value={query}
+              onChange={(e) => { setQuery(e.target.value); setOpenFaq(null); }}
+              placeholder="Search frequently asked questions..."
+              className="w-full px-6 py-5 rounded-2xl text-gray-800 text-lg focus:outline-none focus:ring-4 focus:ring-secondary/50 pr-16"
             />
-            <button className="absolute right-3 top-3 w-12 h-12 bg-primary rounded-xl flex items-center justify-center hover:bg-blue-900 transition text-white">
+            <span aria-hidden="true" className="absolute right-3 top-3 w-12 h-12 bg-primary rounded-xl flex items-center justify-center text-white">
               <Search size={24} />
-            </button>
+            </span>
           </div>
         </div>
       </div>
@@ -52,10 +69,10 @@ const HelpCenter = () => {
             { icon: <User size={24} />, title: "Account & Setup", desc: "Registration, Login, KYC", route: "/profile" },
             { icon: <CreditCard size={24} />, title: "Deposits & Withdrawals", desc: "Funding, Fiat, Crypto", route: "/wallet" },
             { icon: <BookOpen size={24} />, title: "Trading & Markets", desc: "Spot, Futures, Margin", route: "/trade" },
-            { icon: <ShieldCheck size={24} />, title: "Security & Privacy", desc: "2FA, Anti-Phishing", route: "/kyc" }
+            { icon: <ShieldCheck size={24} />, title: "Security & Privacy", desc: "Verification, privacy, deletion", route: "/privacy" }
           ].map((cat, idx) => (
             <Link to={cat.route} key={idx} className="block bg-white p-6 rounded-2xl shadow-lg border border-blue-50 hover:-translate-y-1 transition cursor-pointer group">
-              <div className="w-12 h-12 bg-blue-50 text-accent rounded-full flex items-center justify-center mb-4 group-hover:bg-accent group-hover:text-white transition">
+              <div className="w-12 h-12 bg-blue-50 text-secondary rounded-full flex items-center justify-center mb-4 group-hover:bg-secondary group-hover:text-white transition">
                 {cat.icon}
               </div>
               <h3 className="font-bold text-primary text-lg mb-1">{cat.title}</h3>
@@ -68,31 +85,37 @@ const HelpCenter = () => {
         <div className="bg-white rounded-2xl shadow-xl p-8 md:p-12 border border-blue-50 mb-8">
           <h2 className="text-3xl font-bold text-primary mb-8 text-center">Frequently Asked Questions</h2>
           <div className="space-y-4 max-w-3xl mx-auto">
-            {faqs.map((faq, idx) => (
+            {visibleFaqs.map((faq, idx) => (
               <div key={idx} className="border border-gray-100 rounded-xl overflow-hidden">
-                <button 
+                <button
+                  type="button"
+                  aria-expanded={openFaq === idx}
+                  aria-controls={`faq-panel-${idx}`}
                   onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
                   className="w-full px-6 py-5 flex justify-between items-center bg-gray-50 hover:bg-blue-50 transition text-left"
                 >
                   <span className="font-bold text-primary">{faq.question}</span>
-                  {openFaq === idx ? <ChevronUp className="text-accent" /> : <ChevronDown className="text-secondary" />}
+                  {openFaq === idx ? <ChevronUp className="text-secondary" /> : <ChevronDown className="text-secondary" />}
                 </button>
                 {openFaq === idx && (
-                  <div className="px-6 py-5 bg-white text-secondary leading-relaxed border-t border-gray-100">
+                  <div id={`faq-panel-${idx}`} className="px-6 py-5 bg-white text-secondary leading-relaxed border-t border-gray-100">
                     {faq.answer}
                   </div>
                 )}
               </div>
             ))}
+            {visibleFaqs.length === 0 && (
+              <p className="text-center text-secondary py-6">No answers match your search. Try different words, or email support@goaling.us.</p>
+            )}
           </div>
         </div>
         
         {/* Contact Support CTA */}
         <div className="bg-blue-50 rounded-2xl p-8 text-center border border-blue-100">
           <h3 className="text-2xl font-bold text-primary mb-3">Still need help?</h3>
-          <p className="text-secondary mb-6 max-w-lg mx-auto">Our dedicated support team is available 24/7 to assist you with any advanced queries.</p>
-          <a href="mailto:support@goalign.com" className="inline-block bg-accent text-primary px-8 py-3 rounded-lg font-bold hover:bg-opacity-90 transition shadow-[0_0_20px_rgba(0,180,216,0.3)]">
-            Submit a Ticket
+          <p className="text-secondary mb-6 max-w-lg mx-auto">Email support and we will reply as soon as we can. Support hours are not guaranteed.</p>
+          <a href="mailto:support@goaling.us" className="inline-block bg-secondary text-white px-8 py-3 rounded-lg font-bold hover:bg-opacity-90 transition shadow-[0_0_20px_rgba(0,180,216,0.3)]">
+            Email support@goaling.us
           </a>
         </div>
 

@@ -124,7 +124,12 @@ class ManualDeposit(models.Model):
             models.UniqueConstraint(
                 fields=['network', 'tx_reference_normalized',
                         'output_index'],
-                condition=models.Q(output_index__isnull=False),
+                # Rejected deposits release their output claim
+                # (also cleared on reject), so a rejected row can
+                # never burn an output for the real payer.
+                condition=(
+                    models.Q(output_index__isnull=False)
+                    & ~models.Q(status='rejected')),
                 name='uniq_deposit_network_tx_output',
             ),
         ]

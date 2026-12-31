@@ -7,10 +7,10 @@ import {
 } from 'lucide-react';
 
 const PRODUCTS = [
-  { asset: 'USDT', apy: 12.00, tag: 'High Yield', color: 'text-emerald-400', icon: '₮', min: 10 },
-  { asset: 'BTC', apy: 5.00, tag: 'Institutional', color: 'text-amber-400', icon: '₿', min: 0.001 },
-  { asset: 'ETH', apy: 4.50, tag: 'Validator', color: 'text-cyan-400', icon: 'Ξ', min: 0.01 },
-  { asset: 'SOL', apy: 8.50, tag: 'Popular', color: 'text-purple-400', icon: '◎', min: 0.1 }
+  { asset: 'USDT', apy: 12.00, tag: 'Illustrative rate', color: 'text-emerald-400', icon: '₮', min: 10 },
+  { asset: 'BTC', apy: 5.00, tag: 'Illustrative rate', color: 'text-amber-400', icon: '₿', min: 0.001 },
+  { asset: 'ETH', apy: 4.50, tag: 'Illustrative rate', color: 'text-cyan-400', icon: 'Ξ', min: 0.01 },
+  { asset: 'SOL', apy: 8.50, tag: 'Illustrative rate', color: 'text-purple-400', icon: '◎', min: 0.1 }
 ];
 
 const DURATION_BOOSTS = [
@@ -105,7 +105,7 @@ export default function Earn() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to subscribe');
 
-      showToast(`Successfully staked ${stakeAmount} ${selectedProduct.asset} @ ${effectiveApy.toFixed(2)}% APY!`);
+      showToast(`Stake submitted: ${stakeAmount} ${selectedProduct.asset}. The rate, if any, is confirmed by the server, not the illustrative rate shown.`);
       setSelectedProduct(null);
       setAmount('');
       fetchData();
@@ -164,22 +164,20 @@ export default function Earn() {
                 </div>
                 <h1 className="text-2xl md:text-3xl font-black tracking-tight text-white">Goalign Staking & Earn</h1>
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#00B4D8]/20 text-[#00B4D8] border border-[#00B4D8]/30">
-                  Institutional Yield
+                  Gated / illustrative rates
                 </span>
               </div>
               <p className="text-sm text-slate-400 max-w-2xl">
-                Lock your idle crypto assets into regulated institutional yield vaults. Accrue daily interest automatically and redeem your principal anytime.
+                Staking products may be gated or unavailable for your account. Rates below are illustrative only, returns are not guaranteed, and redemption terms depend on the product.
               </p>
             </div>
 
-            <div className="flex items-center gap-4">
-              <div className="bg-[#131E3D] px-5 py-3 rounded-xl border border-slate-700/60">
-                <div className="text-[10px] uppercase font-bold text-slate-400">Total Value Locked (TVL)</div>
-                <div className="text-lg font-black text-emerald-400 font-mono">$48,920,400</div>
-              </div>
-            </div>
           </div>
         </div>
+
+        <div className="bg-amber-500/10 border border-amber-500/40 text-amber-200 rounded-xl px-4 py-3 text-xs leading-relaxed">
+            Availability is gated: this product may be unavailable for your account or location. Rates shown are illustrative or variable, not a promise. Returns are not guaranteed and you can lose principal. See the Risk Disclosure.
+          </div>
 
         {/* Available Staking Products Grid */}
         <div>
@@ -188,7 +186,7 @@ export default function Earn() {
               <Coins className="w-5 h-5 text-[#00B4D8]" />
               Staking Yield Pools
             </h2>
-            <span className="text-xs text-slate-400">Yield paid daily directly to spot wallet</span>
+            <span className="text-xs text-slate-400">Illustrative rates only. Not guaranteed.</span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -216,11 +214,11 @@ export default function Earn() {
                     </div>
 
                     <div className="bg-[#131E3D] rounded-xl p-4 border border-slate-800 mb-4">
-                      <div className="text-xs font-medium text-slate-400 mb-0.5">APR</div>
+                      <div className="text-xs font-medium text-slate-400 mb-0.5">Illustrative APR (not promised)</div>
                       <div className={`text-3xl font-black font-mono tracking-tight ${prod.color}`}>
                         {prod.apy.toFixed(2)}%
                       </div>
-                      <div className="text-[11px] text-slate-400 mt-1 whitespace-nowrap">Up to +5.0% fixed-term bonus</div>
+                      <div className="text-[11px] text-slate-400 mt-1 whitespace-nowrap">Fixed-term figures are illustrative too</div>
                     </div>
 
                     <div className="space-y-1.5 text-xs text-slate-400 mb-5">
@@ -260,7 +258,7 @@ export default function Earn() {
                   <ShieldCheck className="w-4 h-4 text-emerald-400" />
                   My Active Staking Deposits ({subscriptions.length})
                 </h3>
-                <p className="text-xs text-slate-400 mt-0.5">Accrued profits compound daily and can be redeemed back to Spot instantly</p>
+                <p className="text-xs text-slate-400 mt-0.5">Figures below are as recorded for your account. Redemption timing is not guaranteed.</p>
               </div>
             </div>
 
@@ -280,7 +278,7 @@ export default function Earn() {
                   {subscriptions.length === 0 ? (
                     <tr>
                       <td colSpan="6" className="py-12 text-center text-slate-400">
-                        No active staking vaults found. Select an asset above to start earning interest.
+                        No active staking deposits found.
                       </td>
                     </tr>
                   ) : subscriptions.map((sub) => (
@@ -339,7 +337,7 @@ export default function Earn() {
               </div>
               <div>
                 <h3 className="font-black text-lg text-white">Stake {selectedProduct.asset} Vault</h3>
-                <p className="text-xs text-slate-400">Institutional yield accrued daily</p>
+                <p className="text-xs text-slate-400">Illustrative rate only. Not a promise of earnings.</p>
               </div>
             </div>
 
@@ -407,15 +405,15 @@ export default function Earn() {
               {/* Calculator Summary */}
               <div className="bg-[#131E3D] rounded-xl p-4 border border-slate-800 space-y-2 text-xs">
                 <div className="flex justify-between text-slate-400">
-                  <span>Effective Annual Yield (APR):</span>
+                  <span>Illustrative APR used for this estimate:</span>
                   <span className="font-mono font-bold text-emerald-400">{effectiveApy.toFixed(2)}%</span>
                 </div>
                 <div className="flex justify-between text-slate-400">
-                  <span>Estimated Daily Earnings:</span>
+                  <span>Illustrative daily estimate:</span>
                   <span className="font-mono font-bold text-white">~{dailyYield.toFixed(6)} {selectedProduct.asset}</span>
                 </div>
                 <div className="flex justify-between text-slate-400 pt-1 border-t border-slate-800/80">
-                  <span>Est. Period Reward:</span>
+                  <span>Illustrative period estimate:</span>
                   <span className="font-mono font-bold text-[#00B4D8]">~{totalPeriodYield.toFixed(6)} {selectedProduct.asset}</span>
                 </div>
               </div>

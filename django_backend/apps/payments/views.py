@@ -1,6 +1,7 @@
 """Manual deposit submission and admin validation API views."""
 from django.db import transaction
 from django.db.models import Q
+from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -116,13 +117,12 @@ class AdminApproveManualDepositView(APIView):
     permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def post(self, request, deposit_id):
-        admin_account, _ = require_own_account(request)
         # Step-up: approving credits real balance; require TOTP when
-        # the admin has 2FA enabled (audit H1).
-        if admin_account is not None:
-            gate_error = step_up_error(request, admin_account)
-            if gate_error:
-                return gate_error
+        # the admin has 2FA enabled (audit H1), fail closed when the
+        # admin identity is unresolved.
+        admin_account, gate_error = _admin_step_up(request)
+        if gate_error:
+            return gate_error
         note = request.data.get('admin_note') or request.data.get('note') or ''
         verified_amount = (
             request.data.get('verified_amount')
@@ -156,7 +156,11 @@ class AdminRejectManualDepositView(APIView):
     permission_classes = [IsGoalignAdmin, IsEmailVerified]
 
     def post(self, request, deposit_id):
-        admin_account, _ = require_own_account(request)
+        # Rejecting burns the deposit claim, so it takes the same
+        # TOTP step-up as approving.
+        admin_account, gate_error = _admin_step_up(request)
+        if gate_error:
+            return gate_error
         note = request.data.get('admin_note') or request.data.get('note') or ''
         dep, err, http_status = reject_manual_deposit(
             deposit_id, admin_account, note=note, request=request)
@@ -169,12 +173,21 @@ class AdminRejectManualDepositView(APIView):
 
 
 def _admin_step_up(request):
-    """(admin_account, error_response) for sensitive admin actions."""
+    """(admin_account, error_response) for sensitive admin actions.
+
+    Fails closed when the admin identity cannot be resolved to a
+    Goalign account (no account = no 2FA state to check).
+    """
     admin_account, _ = require_own_account(request)
-    if admin_account is not None:
-        gate_error = step_up_error(request, admin_account)
-        if gate_error:
-            return admin_account, gate_error
+    if admin_account is None:
+        return None, Response(
+            {'error': 'Your admin account could not be resolved, '
+                      'so this action is blocked.',
+             'code': 'admin_identity_unresolved'},
+            status=status.HTTP_403_FORBIDDEN)
+    gate_error = step_up_error(request, admin_account)
+    if gate_error:
+        return admin_account, gate_error
     return admin_account, None
 
 

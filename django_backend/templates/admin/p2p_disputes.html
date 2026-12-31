@@ -107,10 +107,10 @@
               <td style="text-align: right;">
                 {% if ord.status == 'disputed' or ord.status == 'paid' or ord.status == 'pending' %}
                   <div class="btn-group-sm" style="justify-content: flex-end;">
-                    <button type="button" class="btn-sm success" onclick="openArbitrationModal('{{ ord.id }}', 'release_to_buyer', '{{ ord.crypto_amount }} {{ ord.asset }}', '{{ ord.buyer.email }}', '{{ ord.seller.email }}')">
+                    <button type="button" class="btn-sm success" onclick="openArbitrationModal('{{ ord.id|escapejs }}', 'release_to_buyer', '{{ ord.crypto_amount|escapejs }} {{ ord.asset|escapejs }}', '{{ ord.buyer.email|escapejs }}', '{{ ord.seller.email|escapejs }}')">
                       Release to Buyer
                     </button>
-                    <button type="button" class="btn-sm danger" onclick="openArbitrationModal('{{ ord.id }}', 'refund_to_seller', '{{ ord.crypto_amount }} {{ ord.asset }}', '{{ ord.buyer.email }}', '{{ ord.seller.email }}')">
+                    <button type="button" class="btn-sm danger" onclick="openArbitrationModal('{{ ord.id|escapejs }}', 'refund_to_seller', '{{ ord.crypto_amount|escapejs }} {{ ord.asset|escapejs }}', '{{ ord.buyer.email|escapejs }}', '{{ ord.seller.email|escapejs }}')">
                       Refund to Seller
                     </button>
                   </div>
@@ -175,7 +175,9 @@
           Operator Arbitration Rationale <span style="color: var(--danger-red);">*</span>
         </label>
         <textarea name="reason" rows="3" required id="modal-reason-input" placeholder="Document verified bank transfer slips, chat forensic evidence, or merchant non-response..." style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; font-family: inherit;"></textarea>
-      </div>
+        <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin: 12px 0 6px;">Authenticator code (only if 2FA is enabled)</label>
+        <input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" name="totp_code" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px;">
+        </div>
 
       <div style="display: flex; justify-content: flex-end; gap: 10px;">
         <button type="button" class="btn-fintech btn-fintech-secondary" onclick="closeArbitrationModal()">Cancel</button>

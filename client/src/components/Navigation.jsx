@@ -16,6 +16,7 @@ const Navigation = () => {
     hasStoredToken: hasStoredToken(),
   });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isLabsOpen, setIsLabsOpen] = useState(false);
 
   const isActive = (path) =>
     location.pathname === path
@@ -45,15 +46,15 @@ const Navigation = () => {
               <Link to="/trade" className={isActive('/trade')}>Trade</Link>
               
               {/* Labs Dropdown */}
-              <div className="relative group py-1">
-                <button className="flex items-center text-slate-200 hover:text-white hover:bg-white/5 px-2.5 py-1.5 rounded-lg transition-colors duration-200">
+              <div className="relative group py-1" onMouseEnter={() => setIsLabsOpen(true)} onMouseLeave={() => setIsLabsOpen(false)}>
+                <button type="button" aria-haspopup="true" aria-expanded={isLabsOpen} onClick={() => setIsLabsOpen((v) => !v)} onKeyDown={(e) => { if (e.key === 'Escape') setIsLabsOpen(false); }} className="flex items-center text-slate-200 hover:text-white hover:bg-white/5 px-2.5 py-1.5 rounded-lg transition-colors duration-200">
                   Labs
                   <svg className="ml-1 w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7"></path></svg>
                 </button>
-                <div className="absolute left-0 mt-1 w-36 bg-[#001433] border border-blue-900 rounded-md shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-300 overflow-hidden">
-                  <Link to="/yields" className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${location.pathname === '/yields' ? 'text-[#00B4D8]' : 'text-white'}`}>Yields</Link>
-                  <Link to="/options" className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${location.pathname === '/options' ? 'text-[#00B4D8]' : 'text-white'}`}>Options</Link>
-                  <Link to="/plugin" className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${location.pathname === '/plugin' ? 'text-[#00B4D8]' : 'text-white'}`}>Custom Plugin</Link>
+                <div className={`absolute left-0 mt-1 w-36 bg-[#001433] border border-blue-900 rounded-md shadow-xl transition-all duration-300 overflow-hidden ${isLabsOpen ? 'opacity-100 visible' : 'opacity-0 invisible'}`}>
+                  <Link to="/yields" onClick={() => setIsLabsOpen(false)} className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${location.pathname === '/yields' ? 'text-[#00B4D8]' : 'text-white'}`}>Yields</Link>
+                  <Link to="/options" onClick={() => setIsLabsOpen(false)} className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${location.pathname === '/options' ? 'text-[#00B4D8]' : 'text-white'}`}>Options</Link>
+                  <Link to="/plugin" onClick={() => setIsLabsOpen(false)} className={`block px-4 py-2 text-sm hover:bg-blue-900 hover:bg-opacity-50 ${location.pathname === '/plugin' ? 'text-[#00B4D8]' : 'text-white'}`}>Custom Plugin</Link>
                 </div>
               </div>
 
@@ -95,8 +96,12 @@ const Navigation = () => {
 
             {/* Mobile menu button */}
             <div className="lg:hidden flex items-center ml-2">
-              <button 
-                onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} 
+              <button
+                type="button"
+                aria-label={isMobileMenuOpen ? 'Close menu' : 'Open menu'}
+                aria-expanded={isMobileMenuOpen}
+                aria-controls="mobile-menu"
+                onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
                 className="text-white hover:text-accent focus:outline-none"
               >
                 <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -114,7 +119,7 @@ const Navigation = () => {
 
       {/* Mobile Menu Dropdown */}
       {isMobileMenuOpen && (
-        <div className="lg:hidden bg-primary border-t border-gray-700">
+        <div id="mobile-menu" className="lg:hidden bg-primary border-t border-gray-700">
           <div className="px-2 pt-2 pb-3 space-y-1 sm:px-3 flex flex-col">
             {[
               { to: '/', label: 'Markets' },

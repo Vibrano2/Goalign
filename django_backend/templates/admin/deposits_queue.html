@@ -89,8 +89,8 @@
               <td style="text-align: right;">
                 {% if dep.status == 'pending' %}
                   <div class="btn-group-sm" style="justify-content: flex-end;">
-                    <button type="button" class="btn-sm success" onclick="openApproveModal('{{ dep.id }}', '{{ dep.amount }} {{ dep.asset }} ({{ dep.account.email }})', '{{ dep.amount }}')">Approve</button>
-                    <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ dep.id }}', '{{ dep.amount }} {{ dep.asset }} ({{ dep.account.email }})')">Reject</button>
+                    <button type="button" class="btn-sm success" onclick="openApproveModal('{{ dep.id|escapejs }}', '{{ dep.amount|escapejs }} {{ dep.asset|escapejs }} ({{ dep.account.email|escapejs }})', '{{ dep.amount|escapejs }}')">Approve</button>
+                    <button type="button" class="btn-sm danger" onclick="openRejectModal('{{ dep.id|escapejs }}', '{{ dep.amount|escapejs }} {{ dep.asset|escapejs }} ({{ dep.account.email|escapejs }})')">Reject</button>
                   </div>
                 {% else %}
                   <span style="color: var(--text-subtle);">-</span>
@@ -159,6 +159,9 @@
       <div style="margin-bottom: 16px;">
         <label for="reject-reason" style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">Rejection reason</label>
         <textarea name="reason" id="reject-reason" rows="3" required placeholder="Why is this deposit being rejected?" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px; font-family: inherit;"></textarea>
+        <label style="display: block; font-size: 12px; font-weight: 600; color: var(--text-main); margin: 12px 0 6px;">Authenticator code (only if 2FA is enabled)</label>
+        <input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" name="totp_code" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface-alt); color: var(--text-main); font-size: 13px;">
+
       </div>
       <div style="display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">
         <button type="button" class="btn-fintech btn-fintech-secondary" onclick="closeRejectModal()">Cancel</button>

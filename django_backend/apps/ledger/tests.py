@@ -187,9 +187,12 @@ class LedgerConcurrencyTests(TransactionTestCase):
 
     def test_duplicate_reversal(self):
         reverse_transaction('INIT_FUND_1', 'REV1')
-        with self.assertRaises(IntegrityError):
-            # Duplicate reference ID fails at DB level
+        # Double-reversal guard refuses before any money moves,
+        # even with a fresh reference id.
+        with self.assertRaises(FinancialError):
             reverse_transaction('INIT_FUND_1', 'REV1')
+        with self.assertRaises(FinancialError):
+            reverse_transaction('INIT_FUND_1', 'REV2')
             
     def test_concurrent_idempotency(self):
         def process():
