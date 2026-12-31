@@ -1,6 +1,9 @@
 from django.urls import path
 from .market import MarketKlineView
 from .widgets import MarketFxView, MarketWidgetsView
+from .paper_options import (
+    PaperAccountView, PaperBuyView, PaperCloseView, PaperHistoryView,
+    PaperPositionsView, PaperResetView)
 from .views import (
     TradeOrderView, TradeOrderCancelView,
     FuturesOpenView, FuturesPositionsView, FuturesCloseView,
@@ -51,6 +54,19 @@ urlpatterns = [
     path('options/trade/', OptionsTradeView.as_view(), name='options_trade_slash'),
     path('options/positions/<str:user_id>', OptionsPositionsView.as_view(), name='options_positions'),
     path('options/positions/<str:user_id>/', OptionsPositionsView.as_view(), name='options_positions_slash'),
+    # Paper options: paper USDT only, never real balances
+    path('options/paper/account', PaperAccountView.as_view(), name='paper_options_account'),
+    path('options/paper/account/', PaperAccountView.as_view(), name='paper_options_account_slash'),
+    path('options/paper/reset', PaperResetView.as_view(), name='paper_options_reset'),
+    path('options/paper/reset/', PaperResetView.as_view(), name='paper_options_reset_slash'),
+    path('options/paper/buy', PaperBuyView.as_view(), name='paper_options_buy'),
+    path('options/paper/buy/', PaperBuyView.as_view(), name='paper_options_buy_slash'),
+    path('options/paper/close/<int:position_id>', PaperCloseView.as_view(), name='paper_options_close'),
+    path('options/paper/close/<int:position_id>/', PaperCloseView.as_view(), name='paper_options_close_slash'),
+    path('options/paper/positions', PaperPositionsView.as_view(), name='paper_options_positions'),
+    path('options/paper/positions/', PaperPositionsView.as_view(), name='paper_options_positions_slash'),
+    path('options/paper/history', PaperHistoryView.as_view(), name='paper_options_history'),
+    path('options/paper/history/', PaperHistoryView.as_view(), name='paper_options_history_slash'),
 
     # P2P
     path('p2p/seed', P2PSeedView.as_view(), name='p2p_seed'),

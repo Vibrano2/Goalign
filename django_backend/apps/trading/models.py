@@ -204,3 +204,92 @@ class KYCApplication(models.Model):
 
     def __str__(self):
         return f"KYC for {self.full_name} ({self.user.email})"
+
+
+class PaperAccount(models.Model):
+    """Paper options balance. Completely separate from real ledger,
+    balances, deposits, withdrawals and VIP. Paper USDT only."""
+    user = models.OneToOneField(
+        GoalignAccount, on_delete=models.CASCADE, db_column='user_id',
+        db_constraint=False, related_name='paper_options_account')
+    balance = models.DecimalField(
+        max_digits=30, decimal_places=8, default='100000')
+    reset_count = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'paper_option_accounts'
+
+
+class PaperOptionPosition(models.Model):
+    STATUS_OPEN = 'open'
+    STATUS_CLOSED = 'closed'
+    STATUS_SETTLED = 'settled'
+    STATUS_EXPIRED = 'expired_worthless'
+    STATUS_RESET = 'reset'
+
+    account = models.ForeignKey(
+        PaperAccount, on_delete=models.CASCADE,
+        related_name='positions')
+    symbol = models.CharField(max_length=20)
+    underlying = models.CharField(max_length=10)
+    option_type = models.CharField(max_length=10)  # call | put, long only
+    instrument = models.CharField(max_length=100)
+    strike = models.DecimalField(max_digits=30, decimal_places=8)
+    expiry = models.DateTimeField()
+    quantity = models.DecimalField(max_digits=30, decimal_places=8)
+    entry_price = models.DecimalField(max_digits=30, decimal_places=8)
+    premium = models.DecimalField(max_digits=30, decimal_places=8)
+    entry_fee = models.DecimalField(max_digits=30, decimal_places=8)
+    status = models.CharField(max_length=20, default=STATUS_OPEN)
+    exit_price = models.DecimalField(
+        max_digits=30, decimal_places=8, null=True, blank=True)
+    exit_fee = models.DecimalField(
+        max_digits=30, decimal_places=8, default=0)
+    realized_pnl = models.DecimalField(
+        max_digits=30, decimal_places=8, null=True, blank=True)
+    settlement_underlying_price = models.DecimalField(
+        max_digits=30, decimal_places=8, null=True, blank=True)
+    source = models.CharField(max_length=20, default='')
+    buy_idempotency_key = models.CharField(max_length=128)
+    close_idempotency_key = models.CharField(
+        max_length=128, null=True, blank=True)
+    opened_at = models.DateTimeField(auto_now_add=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'paper_option_positions'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['account', 'buy_idempotency_key'],
+                name='uniq_paper_buy_idem'),
+        ]
+        indexes = [
+            models.Index(fields=['account', 'status']),
+            models.Index(fields=['status', 'expiry']),
+        ]
+
+
+class PaperLedgerEntry(models.Model):
+    account = models.ForeignKey(
+        PaperAccount, on_delete=models.CASCADE,
+        related_name='ledger_entries')
+    position = models.ForeignKey(
+        PaperOptionPosition, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='ledger_entries')
+    entry_type = models.CharField(max_length=30)
+    amount = models.DecimalField(max_digits=30, decimal_places=8)
+    balance_after = models.DecimalField(max_digits=30, decimal_places=8)
+    description = models.CharField(max_length=255)
+    idempotency_key = models.CharField(max_length=128, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'paper_option_ledger'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['account', 'entry_type', 'idempotency_key'],
+                name='uniq_paper_ledger_idem'),
+        ]
+        indexes = [models.Index(fields=['account', '-created_at'])]

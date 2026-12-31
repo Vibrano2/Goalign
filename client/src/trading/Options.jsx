@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Info, RefreshCw } from 'lucide-react';
 import { API_BASE_URL } from '../utils/api';
+import { getAccessToken } from '../utils/authTokens';
 
 const SYMBOLS = [
   { value: 'BTCUSDT', label: 'BTC' },
@@ -123,7 +124,42 @@ function StatCell({ children }) {
   );
 }
 
-function MobileSide({ title, contract, titleClassName, quoteClassName }) {
+async function paperFetch(path, options = {}) {
+  const token = getAccessToken();
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {}),
+    },
+  });
+  const payload = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(payload?.error || 'Paper trading request failed.');
+  }
+  return payload;
+}
+
+function newIdempotencyKey() {
+  return window.crypto?.randomUUID
+    ? window.crypto.randomUUID()
+    : `paper-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function formatCountdown(expiry) {
+  const ms = new Date(expiry).getTime() - Date.now();
+  if (Number.isNaN(ms)) return '-';
+  if (ms <= 0) return 'Expired';
+  const days = Math.floor(ms / 86400000);
+  const hours = Math.floor((ms % 86400000) / 3600000);
+  const minutes = Math.floor((ms % 3600000) / 60000);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  return `${minutes}m`;
+}
+
+function MobileSide({ title, contract, titleClassName, quoteClassName, onBuy }) {
   const rows = [
     ['Mark', formatUsd(contract?.mark), 'font-black text-white'],
     ['Bid', formatUsd(contract?.bid), quoteClassName],
@@ -146,6 +182,14 @@ function MobileSide({ title, contract, titleClassName, quoteClassName }) {
           </div>
         ))}
       </dl>
+      <button
+        type="button"
+        disabled={!contract || !isNumber(contract.ask)}
+        onClick={onBuy}
+        className="mt-3 min-h-11 w-full rounded-lg bg-[#00B4D8] px-3 py-2 text-xs font-black text-[#03045E] transition hover:bg-[#90E0EF] disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        Paper Buy
+      </button>
     </div>
   );
 }
@@ -171,6 +215,15 @@ export default function Options() {
   const [isFetching, setIsFetching] = useState(true);
   const [selectedExpiry, setSelectedExpiry] = useState(null);
   const [showAllStrikes, setShowAllStrikes] = useState(false);
+  const [paperAccount, setPaperAccount] = useState(null);
+  const [paperPositions, setPaperPositions] = useState([]);
+  const [paperHistory, setPaperHistory] = useState([]);
+  const [paperTab, setPaperTab] = useState('positions');
+  const [paperError, setPaperError] = useState(null);
+  const [ticket, setTicket] = useState(null);
+  const [quantity, setQuantity] = useState('0.10');
+  const [paperBusy, setPaperBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const abortRef = useRef(null);
   const listRef = useRef(null);
   const scrolledToAtmRef = useRef(null);
@@ -238,6 +291,97 @@ export default function Options() {
     load();
     return () => abortRef.current?.abort();
   }, [load]);
+
+  const loadPaper = useCallback(async () => {
+    if (!getAccessToken()) return;
+    try {
+      const [account, positions, history] = await Promise.all([
+        paperFetch('/api/options/paper/account'),
+        paperFetch('/api/options/paper/positions'),
+        paperFetch('/api/options/paper/history'),
+      ]);
+      setPaperAccount(account);
+      setPaperPositions(positions.positions || []);
+      setPaperHistory(history.entries || []);
+      setPaperError(null);
+    } catch (err) {
+      setPaperError(err.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) loadPaper();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadPaper]);
+
+  const openTicket = (row, optionType) => {
+    const contract = row[optionType];
+    if (!contract || !isNumber(contract.ask)) return;
+    setTicket({ row, optionType, contract });
+    setQuantity('0.10');
+    setPaperError(null);
+  };
+
+  const submitBuy = async () => {
+    if (!ticket) return;
+    setPaperBusy(true);
+    try {
+      await paperFetch('/api/options/paper/buy', {
+        method: 'POST',
+        body: JSON.stringify({
+          symbol,
+          option_type: ticket.optionType,
+          strike: String(ticket.row.strike),
+          expiry: ticket.row.expiry,
+          quantity,
+          idempotency_key: newIdempotencyKey(),
+        }),
+      });
+      setTicket(null);
+      await loadPaper();
+      setPaperTab('positions');
+    } catch (err) {
+      setPaperError(err.message);
+    } finally {
+      setPaperBusy(false);
+    }
+  };
+
+  const closePosition = async (position) => {
+    setPaperBusy(true);
+    try {
+      await paperFetch(`/api/options/paper/close/${position.id}`, {
+        method: 'POST',
+        body: JSON.stringify({ idempotency_key: newIdempotencyKey() }),
+      });
+      await loadPaper();
+    } catch (err) {
+      setPaperError(err.message);
+    } finally {
+      setPaperBusy(false);
+    }
+  };
+
+  const resetPaper = async () => {
+    setPaperBusy(true);
+    try {
+      await paperFetch('/api/options/paper/reset', {
+        method: 'POST',
+        body: JSON.stringify({ confirm: true }),
+      });
+      setConfirmReset(false);
+      await loadPaper();
+    } catch (err) {
+      setPaperError(err.message);
+    } finally {
+      setPaperBusy(false);
+    }
+  };
 
   const handleSymbolChange = (nextSymbol) => {
     if (nextSymbol === symbol) return;
@@ -428,9 +572,31 @@ export default function Options() {
         <div className="flex items-start gap-3 rounded-2xl border border-[#00B4D8]/40 bg-[#131E3D] px-5 py-4">
           <Info className="mt-0.5 h-5 w-5 shrink-0 text-[#00B4D8]" />
           <p className="text-sm font-semibold text-slate-200">
-            Live market data for information only. Options trading is not available on Goaling yet.
+            Paper trading only. Long calls and puts with Paper USDT. No real money,
+            no real balances, max loss is the premium plus paper fees.
           </p>
+          <div className="ml-auto flex flex-wrap items-center gap-3">
+            <p className="text-sm font-black text-[#CAF0F8]">
+              {paperAccount
+                ? `${formatUsd(Number(paperAccount.balance))} Paper USDT`
+                : 'Sign in for 100,000 Paper USDT'}
+            </p>
+            {paperAccount && (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="min-h-11 rounded-lg border border-[#90E0EF] px-3 py-2 text-xs font-black text-[#CAF0F8] hover:bg-[#0077B6]"
+              >
+                Reset paper
+              </button>
+            )}
+          </div>
         </div>
+        {paperError && (
+          <p role="alert" className="rounded-xl border border-[#90E0EF] bg-[#03045E] px-4 py-3 text-sm font-semibold text-[#CAF0F8]">
+            {paperError}
+          </p>
+        )}
 
         {error && data && (
           <div
@@ -538,14 +704,16 @@ export default function Options() {
                       <MobileSide
                         title="Calls"
                         contract={row.call}
-                        titleClassName="text-emerald-400"
-                        quoteClassName="text-emerald-400"
+                        titleClassName="text-[#90E0EF]"
+                        quoteClassName="text-[#CAF0F8]"
+                        onBuy={() => openTicket(row, 'call')}
                       />
                       <MobileSide
                         title="Puts"
                         contract={row.put}
-                        titleClassName="text-red-400"
-                        quoteClassName="text-red-400"
+                        titleClassName="text-[#90E0EF]"
+                        quoteClassName="text-[#CAF0F8]"
+                        onBuy={() => openTicket(row, 'put')}
                       />
                     </div>
                   </article>
@@ -601,7 +769,7 @@ export default function Options() {
                         className={isAtm ? 'bg-[#00B4D8]/10' : 'hover:bg-[#0D152D]/60'}
                       >
                         <QuoteCell value={row.call?.bid} className="font-semibold text-emerald-400" />
-                        <QuoteCell value={row.call?.ask} className="font-semibold text-emerald-400" />
+                        <td className="whitespace-nowrap border-b border-slate-800/60 px-3 py-2.5 text-right font-mono"><button type="button" disabled={!isNumber(row.call?.ask)} onClick={() => openTicket(row, 'call')} className="min-h-11 rounded-lg bg-[#00B4D8] px-2 py-1 font-black text-[#03045E] disabled:opacity-40" aria-label={`Paper buy call strike ${row.strike}`}>{formatUsd(row.call?.ask)}</button></td>
                         <QuoteCell value={row.call?.mark} className="font-bold text-white" />
                         <StatCell>{formatIv(row.call?.iv)}</StatCell>
                         <StatCell>{formatOpenInterest(row.call?.open_interest)}</StatCell>
@@ -619,7 +787,7 @@ export default function Options() {
                         </td>
                         <QuoteCell value={row.put?.mark} className="font-bold text-white" />
                         <QuoteCell value={row.put?.bid} className="font-semibold text-red-400" />
-                        <QuoteCell value={row.put?.ask} className="font-semibold text-red-400" />
+                        <td className="whitespace-nowrap border-b border-slate-800/60 px-3 py-2.5 text-right font-mono"><button type="button" disabled={!isNumber(row.put?.ask)} onClick={() => openTicket(row, 'put')} className="min-h-11 rounded-lg bg-[#00B4D8] px-2 py-1 font-black text-[#03045E] disabled:opacity-40" aria-label={`Paper buy put strike ${row.strike}`}>{formatUsd(row.put?.ask)}</button></td>
                         <StatCell>{formatIv(row.put?.iv)}</StatCell>
                         <StatCell>{formatOpenInterest(row.put?.open_interest)}</StatCell>
                       </tr>
@@ -633,10 +801,168 @@ export default function Options() {
           )}
         </div>
 
+        <section className="rounded-2xl border border-[#0077B6] bg-[#03045E] p-4 text-[#CAF0F8] shadow-xl">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-lg font-black">Paper positions and history</h2>
+            <div className="flex rounded-xl border border-[#0077B6] p-1" role="tablist" aria-label="Paper records">
+              {['positions', 'history'].map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={paperTab === tab}
+                  onClick={() => setPaperTab(tab)}
+                  className={`min-h-11 rounded-lg px-4 py-2 text-sm font-black capitalize ${paperTab === tab ? 'bg-[#00B4D8] text-[#03045E]' : 'text-[#90E0EF]'}`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+          </div>
+          {!paperAccount ? (
+            <p className="mt-4 text-sm font-semibold text-[#90E0EF]">
+              Sign in to start paper trading with 100,000 Paper USDT.
+            </p>
+          ) : paperTab === 'positions' ? (
+            paperPositions.length === 0 ? (
+              <p className="mt-4 text-sm font-semibold text-[#90E0EF]">
+                No paper positions yet. Tap Paper Buy on a call or put.
+              </p>
+            ) : (
+              <div className="mt-4 grid gap-3 md:grid-cols-2">
+                {paperPositions.map((position) => (
+                  <article key={position.id} className="rounded-xl border border-[#0077B6] bg-[#0077B6]/20 p-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <h3 className="font-black">
+                        Paper {position.underlying} {position.option_type} {formatStrike(Number(position.strike))}
+                      </h3>
+                      <span className="rounded bg-[#00B4D8] px-2 py-0.5 text-[10px] font-black uppercase text-[#03045E]">
+                        {position.status.replaceAll('_', ' ')}
+                      </span>
+                    </div>
+                    <dl className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                      <div><dt className="text-[#90E0EF]">Quantity</dt><dd className="font-mono font-bold">{position.quantity}</dd></div>
+                      <div><dt className="text-[#90E0EF]">Entry</dt><dd className="font-mono font-bold">{formatUsd(Number(position.entry_price))}</dd></div>
+                      <div><dt className="text-[#90E0EF]">Mark</dt><dd className="font-mono font-bold">{position.mark_price ? formatUsd(Number(position.mark_price)) : '-'}</dd></div>
+                      <div><dt className="text-[#90E0EF]">Expiry in</dt><dd className="font-mono font-bold">{formatCountdown(position.expiry)}</dd></div>
+                      <div><dt className="text-[#90E0EF]">Unrealized PnL</dt><dd className="font-mono font-bold">{position.unrealized_pnl ? formatUsd(Number(position.unrealized_pnl)) : '-'}</dd></div>
+                      <div><dt className="text-[#90E0EF]">Realized PnL</dt><dd className="font-mono font-bold">{position.realized_pnl ? formatUsd(Number(position.realized_pnl)) : '-'}</dd></div>
+                    </dl>
+                    {position.status === 'open' && (
+                      <button
+                        type="button"
+                        disabled={paperBusy}
+                        onClick={() => closePosition(position)}
+                        className="mt-3 min-h-11 w-full rounded-lg bg-[#00B4D8] px-3 py-2 text-sm font-black text-[#03045E] disabled:opacity-50"
+                      >
+                        Close at bid (paper)
+                      </button>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )
+          ) : paperHistory.length === 0 ? (
+            <p className="mt-4 text-sm font-semibold text-[#90E0EF]">No paper history yet.</p>
+          ) : (
+            <ul className="mt-4 divide-y divide-[#0077B6]">
+              {paperHistory.map((entry) => (
+                <li key={entry.id} className="flex flex-wrap justify-between gap-2 py-3 text-sm">
+                  <span>
+                    <strong className="capitalize">{entry.entry_type.replaceAll('_', ' ')}</strong>
+                    <span className="block text-xs text-[#90E0EF]">{entry.description}</span>
+                  </span>
+                  <span className="text-right font-mono font-bold">
+                    {formatUsd(Number(entry.amount))}
+                    <span className="block text-xs text-[#90E0EF]">
+                      Balance {formatUsd(Number(entry.balance_after))} Paper USDT
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
         <p className="px-1 text-[11px] text-slate-500">
           IV is implied volatility. OI is open interest. Prices are shown in USD. A dash means the
-          source did not provide that value.
+          source did not provide that value. Paper fee is 0.03% of premium or proceeds.
         </p>
+
+        {ticket && (
+          <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#03045E]/80 p-3 sm:items-center" role="dialog" aria-modal="true" aria-label="Paper buy ticket">
+            <div className="w-full max-w-md rounded-2xl border border-[#0077B6] bg-[#03045E] p-5 text-[#CAF0F8] shadow-xl">
+              <h2 className="text-xl font-black">
+                Paper buy {underlying} {ticket.optionType}
+              </h2>
+              <p className="mt-1 text-sm text-[#90E0EF]">
+                Strike {formatStrike(ticket.row.strike)}, expiry {formatExpiry(ticket.row.expiry)}.
+                Long only. Max loss is premium plus paper fees.
+              </p>
+              <dl className="mt-4 space-y-2 text-sm">
+                <div className="flex justify-between"><dt>Ask price</dt><dd className="font-mono font-black">{formatUsd(ticket.contract.ask)}</dd></div>
+                <div className="flex justify-between"><dt>Paper balance</dt><dd className="font-mono font-black">{paperAccount ? `${formatUsd(Number(paperAccount.balance))} Paper USDT` : 'Sign in required'}</dd></div>
+              </dl>
+              <label className="mt-4 block text-sm font-bold">
+                Quantity (0.01 to 10 contracts)
+                <input
+                  type="number"
+                  min="0.01"
+                  max="10"
+                  step="0.01"
+                  value={quantity}
+                  onChange={(event) => setQuantity(event.target.value)}
+                  className="mt-2 min-h-11 w-full rounded-xl border border-[#0077B6] bg-[#0077B6]/20 px-3 py-2 font-mono text-white"
+                />
+              </label>
+              {(() => {
+                const qty = Number(quantity);
+                const premium = Number.isFinite(qty) ? ticket.contract.ask * qty : 0;
+                const fee = premium * 0.0003;
+                return (
+                  <dl className="mt-4 space-y-2 text-sm">
+                    <div className="flex justify-between"><dt>Premium</dt><dd className="font-mono font-bold">{formatUsd(premium)} Paper USDT</dd></div>
+                    <div className="flex justify-between"><dt>Paper fee 0.03%</dt><dd className="font-mono font-bold">{formatUsd(fee)}</dd></div>
+                    <div className="flex justify-between border-t border-[#0077B6] pt-2"><dt>Total paper debit</dt><dd className="font-mono font-black">{formatUsd(premium + fee)}</dd></div>
+                  </dl>
+                );
+              })()}
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                <button type="button" onClick={() => setTicket(null)} className="min-h-11 rounded-xl border border-[#90E0EF] px-4 py-2 font-black text-[#CAF0F8]">
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={paperBusy || !paperAccount}
+                  onClick={submitBuy}
+                  className="min-h-11 rounded-xl bg-[#00B4D8] px-4 py-2 font-black text-[#03045E] disabled:opacity-50"
+                >
+                  {paperBusy ? 'Buying...' : 'Paper Buy'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {confirmReset && (
+          <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#03045E]/80 p-3 sm:items-center" role="dialog" aria-modal="true" aria-label="Confirm paper reset">
+            <div className="w-full max-w-md rounded-2xl border border-[#0077B6] bg-[#03045E] p-5 text-[#CAF0F8]">
+              <h2 className="text-xl font-black">Reset paper account?</h2>
+              <p className="mt-2 text-sm text-[#90E0EF]">
+                Balance returns to 100,000 Paper USDT and open paper positions close by reset.
+                Real balances are not affected.
+              </p>
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                <button type="button" onClick={() => setConfirmReset(false)} className="min-h-11 rounded-xl border border-[#90E0EF] px-4 py-2 font-black">
+                  Cancel
+                </button>
+                <button type="button" disabled={paperBusy} onClick={resetPaper} className="min-h-11 rounded-xl bg-[#00B4D8] px-4 py-2 font-black text-[#03045E] disabled:opacity-50">
+                  Reset paper
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
